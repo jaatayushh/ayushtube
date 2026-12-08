@@ -74,8 +74,10 @@ def _friendly_extract_error(error_str: str) -> str:
         return "Age-restricted content could not be unlocked with the current server session."
     if "confirm you\u2019re not a bot" in lower or "confirm you're not a bot" in lower or "sign in to confirm" in lower:
         return "YouTube temporarily rate-limited or blocked this server request. Refresh server cookies or retry shortly."
+    if "instagram" in lower and ("stories" in lower or "could not load posts" in lower or "could not resolve instagram" in lower):
+        return error_str
     if "instagram" in lower and ("login" in lower or "cookie" in lower or "rate-limit" in lower or "empty" in lower or "restricted" in lower):
-        return "Instagram denied access or expired the active session cookies for this link."
+        return "Instagram restricted this link (private/login-required post or cloud IP limit). Active Instagram server cookies are required for restricted posts, Stories, and profiles."
     if "video unavailable" in lower or "not available" in lower:
         return "Media is unavailable or removed."
     return f"Unable to extract media: {error_str[:200]}"

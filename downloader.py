@@ -571,7 +571,7 @@ def _ig_http_fetch(target_url: str, referer: str, cookies: Dict[str, str], as_js
         ),
         "Accept": "*/*",
         "X-IG-App-ID": "936619743392459",
-        "X-ASBD-ID": "129477",
+        "X-ASBD-ID": "359341",
         "X-IG-WWW-Claim": "0",
         "X-Requested-With": "XMLHttpRequest",
         "Origin": "https://www.instagram.com",
@@ -580,30 +580,40 @@ def _ig_http_fetch(target_url: str, referer: str, cookies: Dict[str, str], as_js
     if cookies.get("csrftoken"):
         headers["X-CSRFToken"] = cookies["csrftoken"]
 
-    try:
-        from curl_cffi import requests as cf_requests
-        resp = cf_requests.get(
-            target_url,
-            headers=headers,
-            cookies=cookies or None,
-            impersonate="chrome",
-            timeout=20,
-        )
-        if resp.status_code >= 400:
-            return None
-        return resp.json() if as_json else resp.text
-    except Exception:
-        import urllib.request
-        req_h = dict(headers)
-        if cookies:
-            req_h["Cookie"] = "; ".join(f"{k}={v}" for k, v in cookies.items())
-        req = urllib.request.Request(target_url, headers=req_h)
+    def _do_request(use_cookies: Optional[Dict[str, str]]) -> Any:
+        req_headers = dict(headers)
+        if not use_cookies:
+            req_headers.pop("X-CSRFToken", None)
         try:
-            with urllib.request.urlopen(req, timeout=20) as r:
-                raw = r.read().decode("utf-8", errors="replace")
-                return json.loads(raw) if as_json else raw
+            from curl_cffi import requests as cf_requests
+            resp = cf_requests.get(
+                target_url,
+                headers=req_headers,
+                cookies=use_cookies or None,
+                impersonate="chrome",
+                timeout=20,
+            )
+            if resp.status_code >= 400:
+                return None
+            return resp.json() if as_json else resp.text
         except Exception:
-            return None
+            import urllib.request
+            req_h = dict(req_headers)
+            if use_cookies:
+                req_h["Cookie"] = "; ".join(f"{k}={v}" for k, v in use_cookies.items())
+            req = urllib.request.Request(target_url, headers=req_h)
+            try:
+                with urllib.request.urlopen(req, timeout=20) as r:
+                    raw = r.read().decode("utf-8", errors="replace")
+                    return json.loads(raw) if as_json else raw
+            except Exception:
+                return None
+
+    res = _do_request(cookies or None)
+    if res is None and cookies:
+        # Retry anonymously if provided session cookies expired or redirected
+        res = _do_request(None)
+    return res
 
 
 def _normalize_ig_username(raw_input: str) -> str:
