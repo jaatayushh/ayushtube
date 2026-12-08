@@ -299,10 +299,33 @@ document.addEventListener("DOMContentLoaded", () => {
     playlistTitle.textContent = data.title || "Media Collection";
     playlistUploader.textContent = data.uploader || "Creator";
     playlistItemCount.textContent = data.total_count || 0;
-    playlistPlatformLabel.textContent = `${(data.platform || "media").toUpperCase()} COLLECTION`;
+    const kindWord = data.all_images ? "PHOTOS" : data.has_images ? "MIXED" : "COLLECTION";
+    playlistPlatformLabel.textContent = `${(data.platform || "media").toUpperCase()} ${kindWord}`;
+
+    if (data.all_images) {
+      playlistFormatSelect.innerHTML = '<option value="image_original|image">Original Photos (JPG)</option>';
+    } else if (data.has_images) {
+      playlistFormatSelect.innerHTML = [
+        '<option value="video_best|auto">Original Quality (Photos + Videos)</option>',
+        '<option value="video_1080|auto">1080p MP4 + Photos</option>',
+        '<option value="video_720|auto">720p MP4 + Photos</option>',
+        '<option value="audio_mp3_320|audio">MP3 Audio (320 kbps, videos only)</option>',
+      ].join("");
+    } else {
+      playlistFormatSelect.innerHTML = [
+        '<option value="video_best|video">Best Quality Video (MP4)</option>',
+        '<option value="video_1080|video">1080p MP4</option>',
+        '<option value="video_720|video">720p MP4</option>',
+        '<option value="audio_mp3_320|audio">MP3 (320 kbps)</option>',
+        '<option value="audio_mp3_192|audio">MP3 (192 kbps)</option>',
+      ].join("");
+    }
 
     playlistItemsList.innerHTML = "";
     (data.items || []).forEach((item, idx) => {
+      const isImg = item.media_type === "image";
+      const kindBadge = isImg ? "PHOTO" : "VIDEO";
+      const btnText = isImg ? "Download Photo" : "Download Video";
       const row = document.createElement("div");
       row.className = "playlist-item-row";
       row.innerHTML = `
@@ -315,14 +338,28 @@ document.addEventListener("DOMContentLoaded", () => {
         <span class="playlist-item-index">${escapeHtml(item.index)}</span>
         <img class="playlist-item-thumb" src="${escapeHtml(item.thumbnail || "")}" alt="" loading="lazy" />
         <div class="playlist-item-info">
-          <div class="playlist-item-title" title="${escapeHtml(item.title)}">${escapeHtml(item.title)}</div>
-          <div class="playlist-item-duration">${escapeHtml(item.duration_str || "--:--")}</div>
+          <div class="playlist-item-title-row">
+            <span class="item-kind-badge ${isImg ? "badge-photo" : "badge-video"}">${kindBadge}</span>
+            <span class="playlist-item-title" title="${escapeHtml(item.title)}">${escapeHtml(item.title)}</span>
+          </div>
+          <div class="playlist-item-duration">${escapeHtml(isImg ? "Original JPG" : (item.duration_str || "--:--"))}</div>
         </div>
+        <button type="button" class="btn-item-dl" data-index="${idx}">${btnText}</button>
       `;
       playlistItemsList.appendChild(row);
     });
 
     updateSelectedCount();
+
+    document.querySelectorAll(".btn-item-dl").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const idx = parseInt(btn.getAttribute("data-index"), 10);
+        const item = (currentMediaData.items || [])[idx];
+        if (!item) return;
+        const isImg = item.media_type === "image";
+        startItemDownload(item, isImg ? "image_original" : "video_best", isImg ? "image" : "video", isImg ? "JPG Photo" : "Best MP4");
+      });
+    });
 
     selectAllCheckbox.checked = true;
     selectAllCheckbox.onchange = () => {
@@ -393,6 +430,53 @@ document.addEventListener("DOMContentLoaded", () => {
       showToast(err.message || "Download failed", "error");
     }
   });
+
+  async function startItemDownload(item, qualityId, formatType, label) {
+    if (!item) return;
+    if (activeEventSource) {
+      activeEventSource.close();
+      activeEventSource = null;
+    }
+
+    modalTitle.textContent = item.title || "Media Item";
+    modalQualityTag.textContent = label;
+    stageBadge.className = "stage-badge downloading";
+    stageBadge.textContent = "Connecting";
+    progressPercent.textContent = "0%";
+    setProgressIndeterminate();
+    metricDownloadedLabel.textContent = "Downloaded";
+    metricDownloaded.textContent = "0 MB / --";
+    metricSpeed.textContent = "Connecting...";
+    metricEta.textContent = "--:--";
+    modalStatusMsg.textContent = "Starting download...";
+    directSaveBtn.classList.add("hidden");
+    downloadModal.showModal();
+
+    try {
+      const res = await fetch("/api/download", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          url: item.url || currentMediaData.webpage_url,
+          quality_id: qualityId,
+          format_type: formatType,
+          title: item.title || currentMediaData.title,
+          direct_media_url: item.direct_media_url || "",
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok || !json.success) {
+        throw new Error(json.detail || "Could not initialize download.");
+      }
+      listenToProgress(json.task_id, label, false);
+    } catch (err) {
+      stageBadge.className = "stage-badge error";
+      stageBadge.textContent = "Failed";
+      setProgressDeterminate(0);
+      modalStatusMsg.textContent = err.message || "Failed to start download.";
+      showToast(err.message || "Download failed", "error");
+    }
+  }
 
   async function startDownload(qualityId, formatType, label) {
     if (!currentMediaData) return;

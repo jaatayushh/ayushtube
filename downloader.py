@@ -844,11 +844,34 @@ def _build_playlist_payload(info: Dict[str, Any], original_url: str) -> Dict[str
     entries = [e for e in (info.get("entries") or []) if e]
     items: List[Dict[str, Any]] = []
     platform = detect_platform(original_url)
+    has_images = False
+    has_videos = False
 
     for idx, entry in enumerate(entries):
         v_id = entry.get("id") or f"item_{idx + 1}"
-        v_title = entry.get("title") or info.get("title") or f"Media Item {idx + 1}"
         v_duration = entry.get("duration") or 0
+
+        # Detect whether this slide/item is a photo or video
+        explicit_type = (entry.get("media_type") or "").lower()
+        if explicit_type in ("image", "video"):
+            media_type = explicit_type
+        else:
+            entry_formats = entry.get("formats") or []
+            has_vid_stream = any(
+                (f.get("vcodec") or "none") != "none"
+                or ((f.get("height") or 0) > 0 and f.get("ext") != "mhtml")
+                for f in entry_formats
+            )
+            media_type = (
+                "video"
+                if has_vid_stream or (entry.get("ext") in ("mp4", "webm", "mov")) or platform == "youtube"
+                else "image"
+            )
+
+        if media_type == "image":
+            has_images = True
+        else:
+            has_videos = True
 
         # Preserve actual entry URL across Instagram carousels, TikTok, SoundCloud, YouTube, etc.
         v_url = entry.get("webpage_url") or entry.get("url")
@@ -866,28 +889,61 @@ def _build_playlist_payload(info: Dict[str, Any], original_url: str) -> Dict[str
         if not t_url:
             t_url = info.get("thumbnail") or ""
 
+        direct_url = entry.get("direct_media_url") or ""
+        if media_type == "image":
+            orig_img = _pick_original_image_url(entry) or t_url
+            if orig_img:
+                t_url = orig_img
+                if not direct_url:
+                    direct_url = orig_img
+        elif not direct_url and entry.get("formats"):
+            vid_fmts = [
+                f for f in entry["formats"]
+                if (f.get("vcodec") or "none") != "none" and f.get("url")
+            ]
+            if vid_fmts:
+                mp4_fmts = [f for f in vid_fmts if f.get("ext") == "mp4" and (f.get("acodec") or "none") != "none"]
+                pick_from = mp4_fmts or vid_fmts
+                best_f = max(pick_from, key=lambda f: (f.get("height") or 0) * (f.get("width") or 0))
+                direct_url = best_f.get("url") or ""
+
+        raw_item_title = entry.get("title") or info.get("title") or f"Item {idx + 1}"
+        if media_type == "image":
+            raw_item_title = re.sub(r"^Video by\b", "Photo by", raw_item_title)
+            raw_item_title = f"{raw_item_title} (Photo #{idx + 1})" if f"#{idx + 1}" not in raw_item_title and len(entries) > 1 else raw_item_title
+        elif len(entries) > 1 and f"#{idx + 1}" not in raw_item_title and raw_item_title.startswith("Post by "):
+            raw_item_title = f"{raw_item_title} (Video #{idx + 1})"
+
         items.append({
             "index": idx + 1,
             "id": v_id,
-            "title": v_title,
+            "title": raw_item_title,
             "duration": v_duration,
-            "duration_str": format_seconds(v_duration),
+            "duration_str": "Photo" if media_type == "image" else format_seconds(v_duration),
             "url": v_url,
             "thumbnail": t_url,
-            "direct_media_url": entry.get("direct_media_url") or "",
-            "media_type": entry.get("media_type") or "",
+            "direct_media_url": direct_url,
+            "media_type": media_type,
         })
 
+    all_images = has_images and not has_videos
     best_thumb = info.get("thumbnail") or (items[0]["thumbnail"] if items else "")
+    col_title = info.get("title") or ("Instagram Collection" if platform == "instagram" else "Media Playlist")
+    if all_images:
+        col_title = re.sub(r"^Video by\b", "Photos by", col_title)
+        col_title = re.sub(r"^Post by\b", "Photos by", col_title)
 
     return {
         "is_playlist": True,
         "platform": platform,
         "id": info.get("id"),
-        "title": info.get("title") or ("Instagram Collection" if platform == "instagram" else "Media Playlist"),
+        "title": col_title,
         "uploader": info.get("uploader") or info.get("channel") or info.get("uploader_id") or "Unknown Creator",
         "thumbnail": best_thumb,
         "total_count": len(items),
+        "has_images": has_images,
+        "has_videos": has_videos,
+        "all_images": all_images,
         "items": items,
         "webpage_url": info.get("webpage_url") or original_url,
     }
@@ -1128,18 +1184,21 @@ def extract_video_info(url: str, cookies_text: str = "") -> Dict[str, Any]:
 
         duration = info.get("duration") or 0
         raw_desc = (info.get("description") or "").strip()
+        resolved_title = info.get("title") or info.get("fulltitle") or "AyushTube Media"
+        if is_photo_post:
+            resolved_title = re.sub(r"^Video by\b", "Photo by", resolved_title)
 
         return {
             "is_playlist": False,
             "is_photo": is_photo_post,
             "platform": detect_platform(info.get("webpage_url") or url),
             "id": info.get("id"),
-            "title": info.get("title") or info.get("fulltitle") or "AyushTube Media",
+            "title": resolved_title,
             "uploader": info.get("uploader") or info.get("channel") or info.get("uploader_id") or "Creator",
             "uploader_url": info.get("uploader_url") or info.get("channel_url") or "",
             "thumbnail": best_thumb,
             "duration": duration,
-            "duration_str": format_seconds(duration),
+            "duration_str": "Photo" if is_photo_post else format_seconds(duration),
             "view_count": f"{info.get('view_count', 0):,}" if info.get("view_count") else "N/A",
             "upload_date": info.get("upload_date") or "",
             "webpage_url": info.get("webpage_url") or url,
@@ -1412,6 +1471,8 @@ def start_playlist_download_thread(
 
             direct_url = (item.get("direct_media_url") or "").strip()
             media_type = (item.get("media_type") or "").strip()
+            if format_type == "audio" and media_type == "image":
+                continue
             if direct_url and (media_type == "image" or (media_type == "video" and format_type != "audio")):
                 try:
                     safe_item = re.sub(r'[\\/*?:"<>|]', "", item.get("title") or f"item_{idx + 1}")[:70].strip() or f"item_{idx + 1}"
