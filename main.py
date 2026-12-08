@@ -46,12 +46,15 @@ class DownloadRequest(BaseModel):
     format_type: str = "video"
     title: str = ""
     cookies_text: str = ""
+    direct_media_url: str = ""
 
 
 class PlaylistItem(BaseModel):
     id: str
     title: str
     url: str
+    direct_media_url: str = ""
+    media_type: str = ""
 
 
 class PlaylistDownloadRequest(BaseModel):
@@ -146,7 +149,7 @@ async def create_download(req: DownloadRequest):
 
     t = threading.Thread(
         target=downloader.start_download_thread,
-        args=(task_id, url, req.quality_id, req.format_type, req.title, req.cookies_text),
+        args=(task_id, url, req.quality_id, req.format_type, req.title, req.cookies_text, req.direct_media_url),
         daemon=True,
     )
     t.start()

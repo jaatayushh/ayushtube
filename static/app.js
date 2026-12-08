@@ -424,6 +424,7 @@ document.addEventListener("DOMContentLoaded", () => {
           quality_id: qualityId,
           format_type: formatType,
           title: currentMediaData.title,
+          direct_media_url: currentMediaData.direct_media_url || "",
         }),
       });
       const json = await res.json();

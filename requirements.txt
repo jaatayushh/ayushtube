@@ -1,6 +1,7 @@
 ﻿fastapi>=0.115.0
 uvicorn>=0.32.0
-yt-dlp[default,curl-cffi]>=2025.2.19
+yt-dlp[default,curl-cffi]>=2026.12.6
 imageio-ffmpeg>=0.5.1
 aiofiles>=24.1.0
 requests>=2.32.0
+curl-cffi>=0.7.0

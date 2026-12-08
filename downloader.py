@@ -398,11 +398,13 @@ def _build_base_ydl_opts(url: str, cookie_file: Optional[str] = None, quiet: boo
     if proxy_url:
         opts["proxy"] = proxy_url
 
-    # Enable JS runtime (node/deno) for yt-dlp EJS YouTube challenges when installed
+    # Enable JS runtime (node/deno) + remote EJS solver components for yt-dlp YouTube challenges
     if shutil.which("node"):
         opts["js_runtimes"] = {"node": {}}
+        opts["remote_components"] = ["ejs:github"]
     elif shutil.which("deno"):
         opts["js_runtimes"] = {"deno": {}}
+        opts["remote_components"] = ["ejs:github"]
 
     # Use curl_cffi browser impersonation if available (helps Instagram, TikTok, X, Cloudflare)
     if platform in {"instagram", "tiktok", "twitter", "facebook", "reddit", "universal"}:
@@ -418,20 +420,21 @@ def _build_base_ydl_opts(url: str, cookie_file: Optional[str] = None, quiet: boo
 def _youtube_strategy_variants(cookie_file: Optional[str]) -> List[Dict[str, Any]]:
     """
     Produces ordered yt-dlp extractor_args fallback strategies for YouTube.
-    With cookies: default client works best first, with web_safari/web/mweb/tv fallbacks.
-    Without cookies: tv_simply, android_vr, web_embedded, and visionos avoid default web PO-token blocks.
+    With cookies: tries authenticated default/web_safari/tv clients first, then drops cookiefile to visionos/android_vr if SABR blocks formats.
+    Without cookies: prioritizes visionos (supports up to 4K without EJS/PO-token), then tv_simply/android_vr/web_embedded.
     """
     if cookie_file:
         return [
             {},
             {"extractor_args": {"youtube": {"player_client": ["web_safari", "web", "mweb"]}}},
             {"extractor_args": {"youtube": {"player_client": ["tv", "tv_downgraded"]}}},
+            {"_drop_cookiefile": True, "extractor_args": {"youtube": {"player_client": ["visionos", "android_vr"]}}},
         ]
     return [
+        {"extractor_args": {"youtube": {"player_client": ["visionos"]}}},
         {"extractor_args": {"youtube": {"player_client": ["tv_simply", "android_vr"]}}},
         {"extractor_args": {"youtube": {"player_client": ["web_embedded", "visionos"]}}},
-        {"extractor_args": {"youtube": {"player_client": ["tv", "android_vr"]}}},
-        {"extractor_args": {"youtube": {"player_client": ["ios", "mweb"]}}},
+        {"extractor_args": {"youtube": {"player_client": ["android_vr"]}}},
         {},
     ]
 
@@ -463,7 +466,12 @@ def _pick_original_image_url(info: Dict[str, Any]) -> str:
     return info.get("url") or info.get("thumbnail") or ""
 
 
-def _download_binary_image(image_url: str, dest_base_no_ext: str, headers: Optional[Dict[str, Any]] = None) -> str:
+def _download_binary_media(
+    media_url: str,
+    dest_base_no_ext: str,
+    media_kind: str = "image",
+    headers: Optional[Dict[str, Any]] = None,
+) -> str:
     import urllib.request
 
     req_headers = {
@@ -471,7 +479,7 @@ def _download_binary_image(image_url: str, dest_base_no_ext: str, headers: Optio
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
             "(KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36"
         ),
-        "Accept": "image/avif,image/webp,image/apng,image/*,*/*;q=0.8",
+        "Accept": "*/*" if media_kind == "video" else "image/avif,image/webp,image/apng,image/*,*/*;q=0.8",
     }
     if isinstance(headers, dict):
         for k, v in headers.items():
@@ -483,24 +491,27 @@ def _download_binary_image(image_url: str, dest_base_no_ext: str, headers: Optio
 
     try:
         from curl_cffi import requests as cf_requests
-        resp = cf_requests.get(image_url, headers=req_headers, impersonate="chrome", timeout=25)
+        resp = cf_requests.get(media_url, headers=req_headers, impersonate="chrome", timeout=45)
         resp.raise_for_status()
         raw_bytes = resp.content
         content_type = (resp.headers.get("content-type") or "").lower()
     except Exception:
-        req = urllib.request.Request(image_url, headers=req_headers)
-        with urllib.request.urlopen(req, timeout=25) as r:
+        req = urllib.request.Request(media_url, headers=req_headers)
+        with urllib.request.urlopen(req, timeout=45) as r:
             raw_bytes = r.read()
             content_type = (r.headers.get("Content-Type") or "").lower()
 
     if not raw_bytes:
-        raise RuntimeError("Downloaded image payload was empty.")
+        raise RuntimeError("Downloaded media payload was empty.")
 
-    ext = "jpg"
-    if "png" in content_type or ".png" in image_url.lower():
+    if media_kind == "video" or "video/" in content_type or ".mp4" in media_url.lower():
+        ext = "mp4"
+    elif "png" in content_type or ".png" in media_url.lower():
         ext = "png"
-    elif "webp" in content_type or ".webp" in image_url.lower():
+    elif "webp" in content_type or ".webp" in media_url.lower():
         ext = "webp"
+    else:
+        ext = "jpg"
 
     raw_path = f"{dest_base_no_ext}.{ext}"
     with open(raw_path, "wb") as f:
@@ -529,17 +540,263 @@ def _download_binary_image(image_url: str, dest_base_no_ext: str, headers: Optio
     return raw_path
 
 
+def _download_binary_image(image_url: str, dest_base_no_ext: str, headers: Optional[Dict[str, Any]] = None) -> str:
+    return _download_binary_media(image_url, dest_base_no_ext, media_kind="image", headers=headers)
+
+
+_IG_STORY_RE = re.compile(r"https?://(?:www\.)?(?:instagram\.com|instagr\.am)/stories/([^/?#]+)(?:/(\d+))?")
+
+
+def _is_instagram_story_url(url: str) -> bool:
+    return bool(_IG_STORY_RE.match((url or "").strip()))
+
+
+def _load_cookie_dict_from_file(cookie_file: Optional[str]) -> Dict[str, str]:
+    if not cookie_file or not os.path.exists(cookie_file):
+        return {}
+    try:
+        from http.cookiejar import MozillaCookieJar
+        jar = MozillaCookieJar(cookie_file)
+        jar.load(ignore_discard=True, ignore_expires=True)
+        return {c.name: c.value for c in jar if "instagram" in (c.domain or "").lower()}
+    except Exception:
+        return {}
+
+
+def _extract_instagram_story_fallback(url: str, cookie_file: Optional[str] = None) -> Optional[Dict[str, Any]]:
+    """
+    Extracts ALL Instagram Stories & Highlights (both photo slides AND video slides),
+    bypassing yt-dlp InstagramStoryIE's limitation that drops image-only story slides.
+    """
+    match = _IG_STORY_RE.match((url or "").strip())
+    if not match:
+        return None
+
+    username, story_id = match.group(1), match.group(2)
+    cookies = _load_cookie_dict_from_file(cookie_file)
+    headers = {
+        "User-Agent": (
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+            "(KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36"
+        ),
+        "Accept": "*/*",
+        "X-IG-App-ID": "936619743392459",
+        "X-ASBD-ID": "129477",
+        "X-Requested-With": "XMLHttpRequest",
+        "Referer": url,
+    }
+    if cookies.get("csrftoken"):
+        headers["X-CSRFToken"] = cookies["csrftoken"]
+
+    def _http_get_json_or_text(target_url: str, as_json: bool = True) -> Any:
+        try:
+            from curl_cffi import requests as cf_requests
+            resp = cf_requests.get(
+                target_url,
+                headers=headers,
+                cookies=cookies or None,
+                impersonate="chrome",
+                timeout=20,
+            )
+            if resp.status_code >= 400:
+                return None
+            return resp.json() if as_json else resp.text
+        except Exception:
+            import urllib.request
+            req_h = dict(headers)
+            if cookies:
+                req_h["Cookie"] = "; ".join(f"{k}={v}" for k, v in cookies.items())
+            req = urllib.request.Request(target_url, headers=req_h)
+            with urllib.request.urlopen(req, timeout=20) as r:
+                raw = r.read().decode("utf-8", errors="replace")
+                return json.loads(raw) if as_json else raw
+
+    reel_key = ""
+    if username == "highlights":
+        if not story_id:
+            raise ValueError("Instagram highlight URL is missing a highlight ID.")
+        reel_key = f"highlight:{story_id}"
+    else:
+        prof = _http_get_json_or_text(
+            f"https://www.instagram.com/api/v1/users/web_profile_info/?username={username}",
+            as_json=True,
+        )
+        user_id = (((prof or {}).get("data") or {}).get("user") or {}).get("id")
+        if not user_id:
+            html_page = _http_get_json_or_text(url, as_json=False) or ""
+            m_uid = re.search(r'"(?:user_id|pk|id)":"?(\d{5,})"?', html_page)
+            if m_uid:
+                user_id = m_uid.group(1)
+        if not user_id:
+            raise ValueError(f"Could not resolve Instagram account @{username} (valid Instagram cookies required for Stories).")
+        reel_key = str(user_id)
+
+    reels_data = _http_get_json_or_text(
+        f"https://i.instagram.com/api/v1/feed/reels_media/?reel_ids={reel_key}",
+        as_json=True,
+    )
+    reel_obj = ((reels_data or {}).get("reels") or {}).get(reel_key) or {}
+    raw_items = reel_obj.get("items") or []
+    if not raw_items:
+        raise ValueError("No active Instagram stories found or valid logged-in Instagram cookies are required.")
+
+    user_meta = reel_obj.get("user") or {}
+    author = user_meta.get("full_name") or user_meta.get("username") or username
+    story_title = reel_obj.get("title") or f"Story by @{user_meta.get('username') or username}"
+
+    parsed_entries: List[Dict[str, Any]] = []
+    for idx, item in enumerate(raw_items):
+        pk = str(item.get("pk") or item.get("id") or f"story_{idx + 1}").split("_")[0]
+        videos = item.get("video_versions") or []
+        images = (item.get("image_versions2") or {}).get("candidates") or []
+
+        best_img = ""
+        best_img_w = 0
+        best_img_h = 0
+        if images:
+            top_img = max(images, key=lambda c: (c.get("width") or 0) * (c.get("height") or 0))
+            best_img = top_img.get("url") or ""
+            best_img_w = top_img.get("width") or 0
+            best_img_h = top_img.get("height") or 0
+
+        if videos:
+            top_vid = max(videos, key=lambda v: (v.get("width") or 0) * (v.get("height") or 0))
+            media_url = top_vid.get("url") or ""
+            media_type = "video"
+            vw = top_vid.get("width") or best_img_w or 1080
+            vh = top_vid.get("height") or best_img_h or 1920
+            dur = float(item.get("video_duration") or 0)
+        else:
+            media_url = best_img
+            media_type = "image"
+            vw = best_img_w or 1080
+            vh = best_img_h or 1920
+            dur = 0
+
+        if not media_url:
+            continue
+
+        item_url = (
+            url if username == "highlights"
+            else f"https://www.instagram.com/stories/{user_meta.get('username') or username}/{pk}/"
+        )
+        parsed_entries.append({
+            "id": pk,
+            "title": f"{story_title} #{idx + 1}",
+            "duration": dur,
+            "webpage_url": item_url,
+            "thumbnail": best_img,
+            "direct_media_url": media_url,
+            "media_type": media_type,
+            "width": vw,
+            "height": vh,
+            "uploader": author,
+        })
+
+    if not parsed_entries:
+        return None
+
+    # Single story slide requested (`/stories/<user>/<story_id>/`)
+    if story_id and username != "highlights":
+        matched = next((e for e in parsed_entries if e["id"] == story_id), None)
+        if not matched and len(parsed_entries) == 1:
+            matched = parsed_entries[0]
+        if matched:
+            eff_h = min(matched["width"], matched["height"]) or 1080
+            is_img = matched["media_type"] == "image"
+            if is_img:
+                opts_list = [{
+                    "type": "image",
+                    "quality_id": "image_original",
+                    "resolution": "PHOTO",
+                    "label": "Story Photo (Original)",
+                    "height": eff_h,
+                    "fps": 0,
+                    "format": "jpg",
+                    "size_estimate": "Original",
+                    "recommended": True,
+                }]
+                audio_list: List[Dict[str, Any]] = []
+            else:
+                opts_list = [{
+                    "type": "video",
+                    "quality_id": "video_best",
+                    "resolution": f"{eff_h}p",
+                    "label": f"Story Video ({eff_h}p MP4)",
+                    "height": eff_h,
+                    "fps": 30,
+                    "format": "mp4",
+                    "size_estimate": "Original",
+                    "recommended": True,
+                }]
+                audio_list = [
+                    {
+                        "type": "audio",
+                        "quality_id": "audio_mp3_320",
+                        "format": "mp3",
+                        "quality": "320 kbps",
+                        "label": "MP3 Audio (320 kbps)",
+                        "description": "Extracted audio from story video",
+                        "recommended": True,
+                    }
+                ]
+            return {
+                "_ayushtube_resolved_payload": {
+                    "is_playlist": False,
+                    "is_photo": is_img,
+                    "platform": "instagram",
+                    "id": matched["id"],
+                    "title": matched["title"],
+                    "uploader": author,
+                    "uploader_url": f"https://www.instagram.com/{user_meta.get('username') or username}/",
+                    "thumbnail": matched["thumbnail"],
+                    "duration": matched["duration"],
+                    "duration_str": format_seconds(matched["duration"]),
+                    "view_count": "N/A",
+                    "upload_date": "",
+                    "webpage_url": matched["webpage_url"],
+                    "direct_media_url": matched["direct_media_url"],
+                    "description": f"Instagram Story by {author}",
+                    "video_options": opts_list,
+                    "audio_options": audio_list,
+                }
+            }
+
+    return {
+        "_type": "playlist",
+        "id": story_id or reel_key,
+        "title": story_title,
+        "uploader": author,
+        "thumbnail": parsed_entries[0]["thumbnail"],
+        "webpage_url": url,
+        "entries": parsed_entries,
+    }
+
+
 def _extract_with_fallbacks(url: str, base_opts: Dict[str, Any], download: bool = False, cookie_file: Optional[str] = None) -> Dict[str, Any]:
     import yt_dlp
 
     platform = detect_platform(url)
+
+    # For Instagram Stories/Highlights inspection, prefer full Story API extractor first so both photo AND video slides appear
+    if not download and platform == "instagram" and _is_instagram_story_url(url):
+        try:
+            story_data = _extract_instagram_story_fallback(url, cookie_file=cookie_file)
+            if story_data:
+                return story_data
+        except Exception:
+            pass
+
     strategies = _youtube_strategy_variants(cookie_file) if platform == "youtube" else [{}]
     last_error: Optional[Exception] = None
 
     for extra in strategies:
         opts = dict(base_opts)
-        if extra:
-            opts.update(extra)
+        extra_clean = dict(extra)
+        if extra_clean.pop("_drop_cookiefile", False):
+            opts.pop("cookiefile", None)
+        if extra_clean:
+            opts.update(extra_clean)
         try:
             with yt_dlp.YoutubeDL(opts) as ydl:
                 info = ydl.extract_info(url, download=download)
@@ -558,8 +815,8 @@ def _extract_with_fallbacks(url: str, base_opts: Dict[str, Any], download: bool 
                 except Exception as exc2:
                     last_error = exc2
 
-            # Fallback for photo-only posts (e.g. Instagram photo posts: "There is no video in this post")
-            if not download and _is_no_video_formats_error(last_error or exc):
+            # Fallback for non-YouTube photo-only posts (e.g. Instagram photo posts: "There is no video in this post")
+            if not download and platform != "youtube" and _is_no_video_formats_error(last_error or exc):
                 photo_opts = dict(opts)
                 photo_opts["ignore_no_formats_error"] = True
                 try:
@@ -617,6 +874,8 @@ def _build_playlist_payload(info: Dict[str, Any], original_url: str) -> Dict[str
             "duration_str": format_seconds(v_duration),
             "url": v_url,
             "thumbnail": t_url,
+            "direct_media_url": entry.get("direct_media_url") or "",
+            "media_type": entry.get("media_type") or "",
         })
 
     best_thumb = info.get("thumbnail") or (items[0]["thumbnail"] if items else "")
@@ -643,6 +902,9 @@ def extract_playlist_info(url: str, cookies_text: str = "") -> Dict[str, Any]:
             "skip_download": True,
         })
         info = _extract_with_fallbacks(url, ydl_opts, download=False, cookie_file=cookie_file)
+
+        if info.get("_ayushtube_resolved_payload"):
+            return info["_ayushtube_resolved_payload"]
         return _build_playlist_payload(info, url)
     finally:
         _remove_temp_cookie_file(cookie_file)
@@ -660,6 +922,9 @@ def extract_video_info(url: str, cookies_text: str = "") -> Dict[str, Any]:
             "skip_download": True,
         })
         info = _extract_with_fallbacks(url, ydl_opts, download=False, cookie_file=cookie_file)
+
+        if info.get("_ayushtube_resolved_payload"):
+            return info["_ayushtube_resolved_payload"]
 
         # Handles Instagram carousels, TikTok albums, YouTube mixes, etc.
         if info.get("_type") == "playlist" and info.get("entries"):
@@ -949,6 +1214,7 @@ def start_download_thread(
     format_type: str,
     title: str,
     cookies_text: str = "",
+    direct_media_url: str = "",
 ):
     task = get_task(task_id)
     if not task:
@@ -1002,8 +1268,28 @@ def start_download_thread(
     try:
         task.status = "downloading"
         task.title = title
+        platform = detect_platform(url)
 
         def _download_photo_direct() -> str:
+            if direct_media_url and format_type == "image":
+                clean_name = re.sub(r'[\\/*?:"<>|]', "", title or "photo")[:90].strip() or "photo"
+                return _download_binary_media(
+                    direct_media_url,
+                    os.path.join(DOWNLOADS_DIR, f"{task_id}_{clean_name}"),
+                    media_kind="image",
+                )
+            if platform == "instagram" and _is_instagram_story_url(url):
+                story_data = _extract_instagram_story_fallback(url, cookie_file=cookie_file)
+                payload = (story_data or {}).get("_ayushtube_resolved_payload") or {}
+                d_url = payload.get("direct_media_url") or payload.get("thumbnail")
+                if d_url:
+                    clean_name = re.sub(r'[\\/*?:"<>|]', "", title or payload.get("title") or "story")[:90].strip() or "story"
+                    return _download_binary_media(
+                        d_url,
+                        os.path.join(DOWNLOADS_DIR, f"{task_id}_{clean_name}"),
+                        media_kind="image" if payload.get("is_photo") else "video",
+                    )
+
             photo_opts = _build_base_ydl_opts(url, cookie_file=cookie_file)
             photo_opts.update({"skip_download": True, "ignore_no_formats_error": True, "noplaylist": True})
             info = _extract_with_fallbacks(url, photo_opts, download=False, cookie_file=cookie_file)
@@ -1024,6 +1310,13 @@ def start_download_thread(
         matched_file = None
         if format_type == "image" or quality_id == "image_original":
             matched_file = _download_photo_direct()
+        elif direct_media_url and format_type == "video":
+            clean_name = re.sub(r'[\\/*?:"<>|]', "", title or "story_video")[:90].strip() or "story_video"
+            matched_file = _download_binary_media(
+                direct_media_url,
+                os.path.join(DOWNLOADS_DIR, f"{task_id}_{clean_name}"),
+                media_kind="video",
+            )
         else:
             try:
                 _extract_with_fallbacks(url, ydl_opts, download=True, cookie_file=cookie_file)
@@ -1032,7 +1325,9 @@ def start_download_thread(
                         matched_file = os.path.join(DOWNLOADS_DIR, f)
                         break
             except Exception as dl_err:
-                if _is_no_video_formats_error(dl_err):
+                if platform != "youtube" and _is_no_video_formats_error(dl_err):
+                    matched_file = _download_photo_direct()
+                elif platform == "instagram" and _is_instagram_story_url(url):
                     matched_file = _download_photo_direct()
                 else:
                     raise
@@ -1115,10 +1410,24 @@ def start_playlist_download_thread(
             })
             _apply_format_options(ydl_opts, quality_id, format_type)
 
+            direct_url = (item.get("direct_media_url") or "").strip()
+            media_type = (item.get("media_type") or "").strip()
+            if direct_url and (media_type == "image" or (media_type == "video" and format_type != "audio")):
+                try:
+                    safe_item = re.sub(r'[\\/*?:"<>|]', "", item.get("title") or f"item_{idx + 1}")[:70].strip() or f"item_{idx + 1}"
+                    _download_binary_media(
+                        direct_url,
+                        os.path.join(playlist_temp_dir, f"{idx + 1:02d}_{safe_item}"),
+                        media_kind=media_type or "video",
+                    )
+                    continue
+                except Exception:
+                    pass
+
             try:
                 _extract_with_fallbacks(item_url, ydl_opts, download=True, cookie_file=cookie_file)
             except Exception as item_err:
-                if _is_no_video_formats_error(item_err):
+                if detect_platform(item_url) != "youtube" and _is_no_video_formats_error(item_err):
                     try:
                         p_opts = _build_base_ydl_opts(item_url, cookie_file=cookie_file)
                         p_opts.update({"skip_download": True, "ignore_no_formats_error": True, "noplaylist": True})
