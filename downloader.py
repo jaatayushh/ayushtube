@@ -394,6 +394,10 @@ def _build_base_ydl_opts(url: str, cookie_file: Optional[str] = None, quiet: boo
     elif os.environ.get("AYUSHTUBE_COOKIES_FROM_BROWSER"):
         opts["cookiesfrombrowser"] = (os.environ["AYUSHTUBE_COOKIES_FROM_BROWSER"].strip(),)
 
+    proxy_url = (os.environ.get("AYUSHTUBE_PROXY") or os.environ.get("YT_PROXY") or "").strip()
+    if proxy_url:
+        opts["proxy"] = proxy_url
+
     # Enable JS runtime (node/deno) for yt-dlp EJS YouTube challenges when installed
     if shutil.which("node"):
         opts["js_runtimes"] = {"node": {}}
@@ -414,19 +418,21 @@ def _build_base_ydl_opts(url: str, cookie_file: Optional[str] = None, quiet: boo
 def _youtube_strategy_variants(cookie_file: Optional[str]) -> List[Dict[str, Any]]:
     """
     Produces ordered yt-dlp extractor_args fallback strategies for YouTube.
-    With cookies: web/mweb/tv work with authentication.
-    Without cookies: android_vr / tv_embedded / ios often bypass datacenter blocks.
+    With cookies: tv/web_safari/web work cleanly with authenticated sessions.
+    Without cookies: tv_simply, android_vr, web_embedded, and visionos avoid default web PO-token blocks.
     """
     if cookie_file:
         return [
+            {"extractor_args": {"youtube": {"player_client": ["tv", "web_safari", "web"]}}},
             {},
-            {"extractor_args": {"youtube": {"player_client": ["web", "mweb", "tv"]}}},
-            {"extractor_args": {"youtube": {"player_client": ["tv", "web"]}}},
+            {"extractor_args": {"youtube": {"player_client": ["mweb", "tv_downgraded"]}}},
         ]
     return [
-        {"extractor_args": {"youtube": {"player_client": ["android_vr", "tv_embedded", "ios", "web"]}}},
+        {"extractor_args": {"youtube": {"player_client": ["tv_simply", "android_vr"]}}},
+        {"extractor_args": {"youtube": {"player_client": ["web_embedded", "visionos"]}}},
+        {"extractor_args": {"youtube": {"player_client": ["tv", "android_vr"]}}},
+        {"extractor_args": {"youtube": {"player_client": ["ios", "mweb"]}}},
         {},
-        {"extractor_args": {"youtube": {"player_client": ["mweb", "ios"]}}},
     ]
 
 
