@@ -1,10 +1,11 @@
 ﻿import os
+import threading
 import uuid
 import asyncio
 import json
 import urllib.parse
-from typing import List, Dict, Any, Optional
-from fastapi import FastAPI, HTTPException, BackgroundTasks
+from typing import List
+from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.middleware.cors import CORSMiddleware
@@ -12,9 +13,9 @@ from pydantic import BaseModel
 import downloader
 
 app = FastAPI(
-    title="AyushTube Downloader API",
-    description="High Performance YouTube & Social Media Media Downloader",
-    version="2.5.0"
+    title="AyushTube Studio API",
+    description="Ad-Free Universal Media Downloader by Ayush (@jaatayushh)",
+    version="3.0.0",
 )
 
 app.add_middleware(
@@ -29,33 +30,86 @@ STATIC_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
 os.makedirs(STATIC_DIR, exist_ok=True)
 app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 
+
 class InfoRequest(BaseModel):
     url: str
+    cookies_text: str = ""
+
+
+class CookiesValidateRequest(BaseModel):
+    cookies_text: str = ""
+
 
 class DownloadRequest(BaseModel):
     url: str
     quality_id: str
     format_type: str = "video"
     title: str = ""
+    cookies_text: str = ""
+
 
 class PlaylistItem(BaseModel):
     id: str
     title: str
     url: str
 
+
 class PlaylistDownloadRequest(BaseModel):
     playlist_title: str
     items: List[PlaylistItem]
     quality_id: str = "audio_mp3_320"
     format_type: str = "audio"
+    cookies_text: str = ""
 
-# Keep-Alive & Health Ping endpoints for UptimeRobot / Cron-Job
+
+def _friendly_extract_error(error_str: str) -> str:
+    lower = error_str.lower()
+    if "private video" in lower:
+        return "This video is private and cannot be accessed without authorized cookies."
+    if "sign in to confirm your age" in lower or "age-restricted" in lower:
+        return "Age-restricted content: open Cookies Vault and add your YouTube cookies to download."
+    if "confirm you\u2019re not a bot" in lower or "confirm you're not a bot" in lower or "sign in to confirm" in lower:
+        return "YouTube requested bot verification on this server IP. Open Cookies Vault, paste your YouTube cookies, or use the AyushTube Android app."
+    if "instagram" in lower and ("login" in lower or "cookie" in lower or "rate-limit" in lower or "empty" in lower or "restricted" in lower):
+        return "Instagram requires your logged-in cookies for this post/reel. Open Cookies Vault and paste your Instagram cookies."
+    if "video unavailable" in lower or "not available" in lower:
+        return "Media is unavailable or removed."
+    return f"Unable to extract media: {error_str[:200]}"
+
+
+# Keep-Alive & Health Ping endpoints for UptimeRobot / Render
 @app.get("/health")
 @app.get("/ping")
 @app.head("/health")
 @app.head("/ping")
 async def health_check():
-    return JSONResponse(content={"status": "online", "app": "AyushTube", "active": True})
+    return JSONResponse(content={"status": "online", "app": "AyushTube", "version": "3.0.0", "active": True})
+
+
+@app.get("/api/capabilities")
+async def get_capabilities():
+    caps = downloader.check_capabilities()
+    return {
+        "success": True,
+        "app": "AyushTube",
+        "version": "3.0.0",
+        "developer": "Ayush (@jaatayushh)",
+        "repo_url": "https://github.com/jaatayushh/ayushtube",
+        "android_release_url": "https://github.com/jaatayushh/ayushtube/releases/latest",
+        **caps,
+    }
+
+
+@app.post("/api/cookies/validate")
+async def validate_cookies(req: CookiesValidateRequest):
+    normalized, stats = downloader.normalize_cookies_content(req.cookies_text)
+    if not stats.get("valid"):
+        raise HTTPException(
+            status_code=400,
+            detail="Could not parse cookies. Export Netscape cookies.txt or Cookie-Editor JSON array and try again.",
+        )
+    return {"success": True, "stats": stats, "normalized_netscape": normalized}
+
 
 @app.get("/", response_class=HTMLResponse)
 async def serve_index():
@@ -65,27 +119,20 @@ async def serve_index():
             return HTMLResponse(content=f.read())
     return HTMLResponse(content="<h1>AyushTube backend running. Static UI initializing...</h1>")
 
+
 @app.post("/api/info")
 async def get_video_info(req: InfoRequest):
     url = req.url.strip()
     if not url:
         raise HTTPException(status_code=400, detail="URL is required.")
-    
+
     loop = asyncio.get_event_loop()
     try:
-        info = await loop.run_in_executor(None, downloader.extract_video_info, url)
+        info = await loop.run_in_executor(None, downloader.extract_video_info, url, req.cookies_text)
         return {"success": True, "data": info}
     except Exception as e:
-        error_str = str(e)
-        if "Private video" in error_str:
-            detail = "This video is private and cannot be accessed."
-        elif "Sign in to confirm your age" in error_str:
-            detail = "This video is age-restricted and requires YouTube login."
-        elif "Video unavailable" in error_str:
-            detail = "Video is unavailable or has been removed."
-        else:
-            detail = f"Unable to fetch media: {error_str[:160]}"
-        raise HTTPException(status_code=400, detail=detail)
+        raise HTTPException(status_code=400, detail=_friendly_extract_error(str(e)))
+
 
 @app.post("/api/download")
 async def create_download(req: DownloadRequest):
@@ -95,42 +142,42 @@ async def create_download(req: DownloadRequest):
 
     task_id = str(uuid.uuid4())[:10]
     task = downloader.TaskState(task_id=task_id, url=url)
-    
+
     with downloader.tasks_lock:
         downloader.tasks[task_id] = task
 
-    downloader.start_download_thread(
-        task_id=task_id,
-        url=url,
-        quality_id=req.quality_id,
-        format_type=req.format_type,
-        title=req.title
-    )
-
-    return {"success": True, "task_id": task_id}
-
-@app.post("/api/playlist/download")
-async def create_playlist_download(req: PlaylistDownloadRequest):
-    if not req.items:
-        raise HTTPException(status_code=400, detail="No playlist items selected.")
-
-    task_id = str(uuid.uuid4())[:10]
-    task = downloader.TaskState(task_id=task_id, url="")
-    
-    with downloader.tasks_lock:
-        downloader.tasks[task_id] = task
-
-    items_dicts = [item.dict() for item in req.items]
-    
-    import threading
     t = threading.Thread(
-        target=downloader.start_playlist_download_thread,
-        args=(task_id, items_dicts, req.quality_id, req.format_type, req.playlist_title),
-        daemon=True
+        target=downloader.start_download_thread,
+        args=(task_id, url, req.quality_id, req.format_type, req.title, req.cookies_text),
+        daemon=True,
     )
     t.start()
 
     return {"success": True, "task_id": task_id}
+
+
+@app.post("/api/playlist/download")
+async def create_playlist_download(req: PlaylistDownloadRequest):
+    if not req.items:
+        raise HTTPException(status_code=400, detail="No items selected.")
+
+    task_id = str(uuid.uuid4())[:10]
+    task = downloader.TaskState(task_id=task_id, url=req.items[0].url if req.items else "")
+
+    with downloader.tasks_lock:
+        downloader.tasks[task_id] = task
+
+    items_dicts = [item.model_dump() if hasattr(item, "model_dump") else item.dict() for item in req.items]
+
+    t = threading.Thread(
+        target=downloader.start_playlist_download_thread,
+        args=(task_id, items_dicts, req.quality_id, req.format_type, req.playlist_title, req.cookies_text),
+        daemon=True,
+    )
+    t.start()
+
+    return {"success": True, "task_id": task_id}
+
 
 @app.get("/api/status/{task_id}")
 async def get_task_status(task_id: str):
@@ -138,6 +185,7 @@ async def get_task_status(task_id: str):
     if not task:
         raise HTTPException(status_code=404, detail="Download task not found.")
     return task.to_dict()
+
 
 @app.get("/api/progress/{task_id}")
 async def stream_progress(task_id: str):
@@ -152,7 +200,7 @@ async def stream_progress(task_id: str):
                 break
             data = t.to_dict()
             yield f"data: {json.dumps(data)}\n\n"
-            
+
             if t.status in ["completed", "error"]:
                 break
             await asyncio.sleep(0.4)
@@ -163,9 +211,10 @@ async def stream_progress(task_id: str):
         headers={
             "Cache-Control": "no-cache",
             "Connection": "keep-alive",
-            "X-Accel-Buffering": "no"
-        }
+            "X-Accel-Buffering": "no",
+        },
     )
+
 
 @app.get("/api/file/{task_id}")
 async def download_file(task_id: str):
@@ -184,9 +233,10 @@ async def download_file(task_id: str):
         filename=filename,
         media_type="application/octet-stream",
         headers={
-            "Content-Disposition": f"attachment; filename*=UTF-8''{safe_filename}"
-        }
+            "Content-Disposition": f"attachment; filename*=UTF-8''{safe_filename}",
+        },
     )
+
 
 if __name__ == "__main__":
     import uvicorn

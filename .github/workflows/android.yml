@@ -1,0 +1,151 @@
+name: Build & Release AyushTube Android APK
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - 'android/**'
+      - '.github/workflows/android.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: ayushtube-android-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-android:
+    name: Build AyushTube APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+          cache-dependency-path: |
+            android/gradle/libs.versions.toml
+            android/build.gradle.kts
+            android/app/build.gradle.kts
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Configure release signing
+        working-directory: android
+        env:
+          SIGNING_KEY: ${{ secrets.SIGNING_KEY }}
+          KEYSTORE_B64: ${{ secrets.AYUSHFLIX_RELEASE_KEYSTORE_B64 }}
+          ALIAS: ${{ secrets.ALIAS }}
+          KEY_STORE_PASSWORD: ${{ secrets.KEY_STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          chmod +x gradlew
+          KEYSTORE_PATH="${RUNNER_TEMP}/ayushtube-release.jks"
+          KEY_ALIAS="${ALIAS:-ayushtube}"
+          STORE_PASS="${KEY_STORE_PASSWORD:-ayushtube_ci_key}"
+          KEY_PASS="${KEY_PASSWORD:-${STORE_PASS}}"
+
+          if [[ -n "${SIGNING_KEY}" ]]; then
+            printf '%s' "${SIGNING_KEY}" | base64 --decode > "${KEYSTORE_PATH}"
+          elif [[ -n "${KEYSTORE_B64}" ]]; then
+            printf '%s' "${KEYSTORE_B64}" | base64 --decode > "${KEYSTORE_PATH}"
+          else
+            echo "::notice::No repository signing secret found; generating release signing keystore on runner so APKs are directly installable."
+            keytool -genkeypair -v \
+              -keystore "${KEYSTORE_PATH}" \
+              -storepass "${STORE_PASS}" \
+              -keypass "${KEY_PASS}" \
+              -alias "${KEY_ALIAS}" \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -dname "CN=AyushTube, OU=Mobile, O=Ayush, L=IN, C=IN"
+          fi
+
+          cat > keystore.properties <<EOF
+          storeFile=${KEYSTORE_PATH}
+          keyAlias=${KEY_ALIAS}
+          storePassword=${STORE_PASS}
+          keyPassword=${KEY_PASS}
+          EOF
+
+      - name: Run unit tests
+        working-directory: android
+        run: ./gradlew testGenericDebugUnitTest --no-daemon
+
+      - name: Build Generic Release APKs
+        working-directory: android
+        run: ./gradlew assembleGenericRelease --no-daemon --stacktrace
+
+      - name: Stage APK assets
+        run: |
+          set -euo pipefail
+          mkdir -p dist-release
+          shopt -s nullglob
+          apks=(android/app/build/outputs/apk/generic/release/*.apk)
+          if (( ${#apks[@]} == 0 )); then
+            echo "No release APKs produced." >&2
+            exit 1
+          fi
+          for apk in "${apks[@]}"; do
+            base="$(basename "${apk}")"
+            case "${base}" in
+              *-universal-*) out="AyushTube-3.0.0-universal.apk" ;;
+              *-arm64-v8a-*) out="AyushTube-3.0.0-arm64-v8a.apk" ;;
+              *-armeabi-v7a-*) out="AyushTube-3.0.0-armeabi-v7a.apk" ;;
+              *-x86_64-*) out="AyushTube-3.0.0-x86_64.apk" ;;
+              *-x86-*) out="AyushTube-3.0.0-x86.apk" ;;
+              *) out="${base}" ;;
+            esac
+            cp "${apk}" "dist-release/${out}"
+          done
+          cd dist-release
+          sha256sum *.apk > SHA256SUMS.txt
+          ls -lh
+
+      - name: Upload APK build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: ayushtube-android-apks
+          path: dist-release/*
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Publish GitHub Release 3.0.0
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          cat <<'EOF' > release-notes.md
+          ## AyushTube 3.0.0
+
+          Full Android media downloader built on `yt-dlp`, `FFmpeg`, and `aria2c`, completely rebranded as **AyushTube** by **Ayush (`@jaatayushh`)**.
+
+          ### Highlights
+          - Full YouTube, Instagram Reels/Posts, TikTok, X/Twitter, Reddit, and 1000+ site support
+          - Built-in browser **Cookies manager** for age-restricted YouTube & private Instagram posts
+          - Universal & split APKs (`arm64-v8a`, `armeabi-v7a`, `x86`, `x86_64`)
+          - Web Studio companion: https://ayushtube.onrender.com
+          EOF
+
+          mapfile -t assets < <(find dist-release -maxdepth 1 -type f | sort)
+          if gh release view "3.0.0" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
+            gh release edit "3.0.0" --repo "${GITHUB_REPOSITORY}" --title "AyushTube 3.0.0" --latest --notes-file release-notes.md
+            gh release upload "3.0.0" "${assets[@]}" --repo "${GITHUB_REPOSITORY}" --clobber
+          else
+            gh release create "3.0.0" "${assets[@]}" \
+              --repo "${GITHUB_REPOSITORY}" \
+              --target "${GITHUB_SHA}" \
+              --title "AyushTube 3.0.0" \
+              --latest \
+              --notes-file release-notes.md
+          fi

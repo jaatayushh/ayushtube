@@ -1,6 +1,5 @@
-﻿// AyushTube Client Application
+﻿// AyushTube Studio Client Application (by Ayush / @jaatayushh)
 document.addEventListener("DOMContentLoaded", () => {
-  // Elements
   const urlForm = document.getElementById("urlForm");
   const urlInput = document.getElementById("urlInput");
   const pasteBtn = document.getElementById("pasteBtn");
@@ -13,25 +12,29 @@ document.addEventListener("DOMContentLoaded", () => {
   const errorTitle = document.getElementById("errorTitle");
   const errorMessage = document.getElementById("errorMessage");
   const dismissErrorBtn = document.getElementById("dismissErrorBtn");
-  
+  const errorOpenCookiesBtn = document.getElementById("errorOpenCookiesBtn");
+  const runtimeCapabilityNote = document.getElementById("runtimeCapabilityNote");
+
   // Single Video Elements
   const resultSection = document.getElementById("resultSection");
   const videoThumb = document.getElementById("videoThumb");
   const videoDuration = document.getElementById("videoDuration");
+  const platformBadge = document.getElementById("platformBadge");
   const videoTitle = document.getElementById("videoTitle");
   const videoAuthor = document.getElementById("videoAuthor");
   const videoViews = document.getElementById("videoViews");
   const videoDesc = document.getElementById("videoDesc");
-  const externalYtLink = document.getElementById("externalYtLink");
+  const externalMediaLink = document.getElementById("externalMediaLink");
   const videoOptionsGrid = document.getElementById("videoOptionsGrid");
   const audioOptionsGrid = document.getElementById("audioOptionsGrid");
 
-  // Playlist Elements
+  // Playlist / Carousel Elements
   const playlistSection = document.getElementById("playlistSection");
   const playlistThumb = document.getElementById("playlistThumb");
   const playlistTitle = document.getElementById("playlistTitle");
   const playlistUploader = document.getElementById("playlistUploader");
   const playlistItemCount = document.getElementById("playlistItemCount");
+  const playlistPlatformLabel = document.getElementById("playlistPlatformLabel");
   const playlistFormatSelect = document.getElementById("playlistFormatSelect");
   const downloadPlaylistBtn = document.getElementById("downloadPlaylistBtn");
   const batchDownloadBtnText = document.getElementById("batchDownloadBtnText");
@@ -39,43 +42,213 @@ document.addEventListener("DOMContentLoaded", () => {
   const selectedCount = document.getElementById("selectedCount");
   const playlistItemsList = document.getElementById("playlistItemsList");
 
-  // Modal Elements
+  // Native <dialog> Modals
   const downloadModal = document.getElementById("downloadModal");
   const modalTitle = document.getElementById("modalTitle");
   const modalQualityTag = document.getElementById("modalQualityTag");
   const stageBadge = document.getElementById("stageBadge");
   const progressPercent = document.getElementById("progressPercent");
-  const progressBar = document.getElementById("progressBar");
+  const downloadProgress = document.getElementById("downloadProgress");
   const metricDownloaded = document.getElementById("metricDownloaded");
   const metricDownloadedLabel = document.getElementById("metricDownloadedLabel");
   const metricSpeed = document.getElementById("metricSpeed");
   const metricEta = document.getElementById("metricEta");
   const modalStatusMsg = document.getElementById("modalStatusMsg");
   const directSaveBtn = document.getElementById("directSaveBtn");
-  const closeModalBtn = document.getElementById("closeModalBtn");
+
+  // Cookies Vault Elements
+  const cookiesToggleBtn = document.getElementById("cookiesToggleBtn");
+  const inlineCookiesBtn = document.getElementById("inlineCookiesBtn");
+  const cookiesStatusDot = document.getElementById("cookiesStatusDot");
+  const cookiesBadge = document.getElementById("cookiesBadge");
+  const cookiesModal = document.getElementById("cookiesModal");
+  const cookiesFileInput = document.getElementById("cookiesFileInput");
+  const cookiesTextarea = document.getElementById("cookiesTextarea");
+  const cookiesAnalysisSummary = document.getElementById("cookiesAnalysisSummary");
+  const saveCookiesBtn = document.getElementById("saveCookiesBtn");
+  const clearCookiesBtn = document.getElementById("clearCookiesBtn");
 
   // History Elements
   const historyToggleBtn = document.getElementById("historyToggleBtn");
   const historyDrawer = document.getElementById("historyDrawer");
-  const closeHistoryBtn = document.getElementById("closeHistoryBtn");
   const clearHistoryBtn = document.getElementById("clearHistoryBtn");
   const historyList = document.getElementById("historyList");
   const historyBadge = document.getElementById("historyBadge");
 
-  // State
+  const HISTORY_KEY = "ayushtube_download_history";
+  const COOKIES_KEY = "ayushtube_user_cookies";
+  const COOKIES_META_KEY = "ayushtube_user_cookies_meta";
+
   let currentMediaData = null;
   let activeEventSource = null;
-  const STORAGE_KEY = "ayushtube_download_history";
 
-  updateHistoryBadge();
+  function escapeHtml(value) {
+    return String(value ?? "").replace(/[&<>"']/g, (ch) => ({
+      "&": "&amp;",
+      "<": "&lt;",
+      ">": "&gt;",
+      '"': "&quot;",
+      "'": "&#39;",
+    }[ch]));
+  }
 
-  // Input Handlers
-  urlInput.addEventListener("input", () => {
-    if (urlInput.value.trim().length > 0) {
-      clearBtn.classList.remove("hidden");
-    } else {
-      clearBtn.classList.add("hidden");
+  // Mandatory progressive fallback for <dialog closedby="any"> on browsers lacking closedBy (Safari)
+  if (!("closedBy" in HTMLDialogElement.prototype)) {
+    const isOutside = (e, dialog) => {
+      const r = dialog.getBoundingClientRect();
+      return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
+    };
+    for (const dialog of document.querySelectorAll('dialog[closedby="any"]')) {
+      let pressedOutside = false;
+      dialog.addEventListener("pointerdown", (e) => {
+        pressedOutside = isOutside(e, dialog);
+      });
+      dialog.addEventListener("pointerup", (e) => {
+        if (pressedOutside && isOutside(e, dialog)) dialog.close();
+      });
     }
+  }
+
+  // Clean returnValue + SSE teardown on dialog close
+  downloadModal.addEventListener("close", () => {
+    downloadModal.returnValue = "";
+    if (activeEventSource) {
+      activeEventSource.close();
+      activeEventSource = null;
+    }
+  });
+  cookiesModal.addEventListener("close", () => {
+    cookiesModal.returnValue = "";
+  });
+  historyDrawer.addEventListener("close", () => {
+    historyDrawer.returnValue = "";
+  });
+
+  function getSavedCookiesText() {
+    try {
+      return localStorage.getItem(COOKIES_KEY) || "";
+    } catch {
+      return "";
+    }
+  }
+
+  function updateCookiesBadge() {
+    const raw = getSavedCookiesText().trim();
+    if (!raw) {
+      cookiesStatusDot.className = "status-dot off";
+      cookiesBadge.textContent = "Off";
+      cookiesAnalysisSummary.textContent = "No cookies saved yet.";
+      return;
+    }
+    let meta = null;
+    try {
+      meta = JSON.parse(localStorage.getItem(COOKIES_META_KEY) || "null");
+    } catch {
+      meta = null;
+    }
+    cookiesStatusDot.className = "status-dot on";
+    if (meta && meta.cookie_count) {
+      cookiesBadge.textContent = String(meta.cookie_count);
+      const flags = [
+        meta.youtube_ready ? "YouTube ✓" : "",
+        meta.instagram_ready ? "Instagram ✓" : "",
+      ].filter(Boolean).join(" • ");
+      cookiesAnalysisSummary.textContent = `${meta.cookie_count} cookies loaded (${meta.domains?.length || 0} domains)${flags ? " • " + flags : ""}`;
+    } else {
+      cookiesBadge.textContent = "On";
+      cookiesAnalysisSummary.textContent = "Cookies loaded and attached to extraction requests.";
+    }
+  }
+
+  function openCookiesModal() {
+    cookiesTextarea.value = getSavedCookiesText();
+    updateCookiesBadge();
+    cookiesModal.showModal();
+  }
+
+  cookiesToggleBtn.addEventListener("click", openCookiesModal);
+  inlineCookiesBtn.addEventListener("click", openCookiesModal);
+  errorOpenCookiesBtn.addEventListener("click", openCookiesModal);
+
+  cookiesFileInput.addEventListener("change", async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const content = await file.text();
+      cookiesTextarea.value = content;
+      showToast(`Loaded ${file.name} — click Verify & Save Cookies.`, "info");
+    } catch {
+      showToast("Failed to read cookies file.", "error");
+    } finally {
+      e.target.value = "";
+    }
+  });
+
+  saveCookiesBtn.addEventListener("click", async () => {
+    const raw = cookiesTextarea.value.trim();
+    if (!raw) {
+      localStorage.removeItem(COOKIES_KEY);
+      localStorage.removeItem(COOKIES_META_KEY);
+      updateCookiesBadge();
+      cookiesModal.close();
+      showToast("Cookies cleared.", "success");
+      return;
+    }
+
+    saveCookiesBtn.disabled = true;
+    try {
+      const res = await fetch("/api/cookies/validate", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ cookies_text: raw }),
+      });
+      const json = await res.json();
+      if (!res.ok || !json.success) {
+        throw new Error(json.detail || "Invalid cookies format.");
+      }
+      localStorage.setItem(COOKIES_KEY, json.normalized_netscape);
+      localStorage.setItem(COOKIES_META_KEY, JSON.stringify(json.stats));
+      cookiesTextarea.value = json.normalized_netscape;
+      updateCookiesBadge();
+      cookiesModal.close();
+      showToast(`Saved ${json.stats.cookie_count} cookies!`, "success");
+    } catch (err) {
+      showToast(err.message || "Invalid cookies format.", "error");
+    } finally {
+      saveCookiesBtn.disabled = false;
+    }
+  });
+
+  clearCookiesBtn.addEventListener("click", () => {
+    cookiesTextarea.value = "";
+    localStorage.removeItem(COOKIES_KEY);
+    localStorage.removeItem(COOKIES_META_KEY);
+    updateCookiesBadge();
+    showToast("Saved cookies cleared.", "success");
+  });
+
+  async function loadCapabilities() {
+    try {
+      const res = await fetch("/api/capabilities");
+      const data = await res.json();
+      if (res.ok && data.success) {
+        const parts = [];
+        parts.push(data.js_runtime_available ? "JS Solver ✓" : "JS Solver ✕");
+        parts.push(data.curl_cffi_available ? "Browser TLS ✓" : "Browser TLS ✕");
+        if (data.server_cookies_configured) parts.push("Server Cookies ✓");
+        runtimeCapabilityNote.textContent = parts.join(" • ");
+      }
+    } catch {
+      runtimeCapabilityNote.textContent = "yt-dlp Engine Ready";
+    }
+  }
+
+  updateCookiesBadge();
+  updateHistoryBadge();
+  loadCapabilities();
+
+  urlInput.addEventListener("input", () => {
+    clearBtn.classList.toggle("hidden", urlInput.value.trim().length === 0);
   });
 
   clearBtn.addEventListener("click", () => {
@@ -90,16 +263,15 @@ document.addEventListener("DOMContentLoaded", () => {
       if (text) {
         urlInput.value = text.trim();
         clearBtn.classList.remove("hidden");
-        showToast("Pasted from clipboard!", "success");
+        showToast("Pasted link from clipboard!", "success");
         fetchMediaMetadata(text.trim());
       }
-    } catch (err) {
-      showToast("Unable to read clipboard. Please paste manually.", "error");
+    } catch {
+      showToast("Clipboard permission denied. Paste manually.", "error");
     }
   });
 
-  // Sample Chips
-  document.querySelectorAll(".sample-chip").forEach(chip => {
+  document.querySelectorAll(".sample-chip[data-url]").forEach((chip) => {
     chip.addEventListener("click", () => {
       const sampleUrl = chip.getAttribute("data-url");
       urlInput.value = sampleUrl;
@@ -108,23 +280,21 @@ document.addEventListener("DOMContentLoaded", () => {
     });
   });
 
-  // Tab Switchers
-  document.querySelectorAll(".tab-btn").forEach(btn => {
+  document.querySelectorAll(".tab-btn").forEach((btn) => {
     btn.addEventListener("click", () => {
-      document.querySelectorAll(".tab-btn").forEach(b => b.classList.remove("active"));
-      document.querySelectorAll(".tab-panel").forEach(p => p.classList.remove("active"));
+      document.querySelectorAll(".tab-btn").forEach((b) => {
+        b.classList.remove("active");
+        b.setAttribute("aria-selected", "false");
+      });
+      document.querySelectorAll(".tab-panel").forEach((p) => p.classList.remove("active"));
 
       btn.classList.add("active");
+      btn.setAttribute("aria-selected", "true");
       const tabType = btn.getAttribute("data-tab");
-      if (tabType === "video") {
-        document.getElementById("tabVideo").classList.add("active");
-      } else {
-        document.getElementById("tabAudio").classList.add("active");
-      }
+      document.getElementById(tabType === "video" ? "tabVideo" : "tabAudio").classList.add("active");
     });
   });
 
-  // Form Submit
   urlForm.addEventListener("submit", (e) => {
     e.preventDefault();
     const url = urlInput.value.trim();
@@ -136,20 +306,21 @@ document.addEventListener("DOMContentLoaded", () => {
     errorState.classList.add("hidden");
   });
 
-  // Fetch Media (Video or Playlist)
+  function setProgressIndeterminate() {
+    downloadProgress.removeAttribute("value");
+  }
+
+  function setProgressDeterminate(percent) {
+    downloadProgress.value = Math.min(Math.max(Number(percent) || 0, 0), 100);
+  }
+
   async function fetchMediaMetadata(url) {
     errorState.classList.add("hidden");
     resultSection.classList.add("hidden");
     playlistSection.classList.add("hidden");
-    
-    if (url.includes("list=")) {
-      loadingTitle.textContent = "Analyzing Playlist Manifest";
-      loadingSubtitle.textContent = "Extracting playlist videos, thumbnails, and item indices...";
-    } else {
-      loadingTitle.textContent = "Analyzing Media Stream";
-      loadingSubtitle.textContent = "Extracting available codecs, highest resolution profiles...";
-    }
-    
+
+    loadingTitle.textContent = url.includes("list=") ? "Analyzing Collection Manifest" : "Analyzing Media Stream";
+    loadingSubtitle.textContent = "Inspecting available video resolutions, audio streams, and metadata...";
     loadingState.classList.remove("hidden");
     fetchBtn.disabled = true;
 
@@ -157,9 +328,8 @@ document.addEventListener("DOMContentLoaded", () => {
       const res = await fetch("/api/info", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ url })
+        body: JSON.stringify({ url, cookies_text: getSavedCookiesText() }),
       });
-
       const json = await res.json();
       if (!res.ok || !json.success) {
         throw new Error(json.detail || "Failed to analyze media.");
@@ -180,120 +350,104 @@ document.addEventListener("DOMContentLoaded", () => {
     } catch (err) {
       loadingState.classList.add("hidden");
       errorTitle.textContent = "Extraction Error";
-      errorMessage.textContent = err.message || "Failed to fetch media details.";
+      errorMessage.textContent = err.message || "Failed to extract media details.";
       errorState.classList.remove("hidden");
-      showToast(err.message || "Error fetching media", "error");
+      showToast(err.message || "Error extracting media", "error");
     } finally {
       fetchBtn.disabled = false;
     }
   }
 
-  // Render Single Video Details
   function renderVideoDetails(data) {
     videoThumb.src = data.thumbnail || "";
     videoDuration.textContent = data.duration_str || "00:00";
-    videoTitle.textContent = data.title;
-    videoAuthor.textContent = data.uploader;
-    videoViews.textContent = data.view_count;
+    platformBadge.textContent = (data.platform || "media").toUpperCase();
+    videoTitle.textContent = data.title || "Untitled Media";
+    videoAuthor.textContent = data.uploader || "Creator";
+    videoViews.textContent = data.view_count || "N/A";
     videoDesc.textContent = data.description || "No description provided.";
-    externalYtLink.href = data.webpage_url;
+    externalMediaLink.href = data.webpage_url || "#";
 
     videoOptionsGrid.innerHTML = "";
-    if (data.video_options && data.video_options.length > 0) {
-      data.video_options.forEach(opt => {
-        const card = document.createElement("div");
-        card.className = `option-card ${opt.recommended ? "recommended" : ""}`;
+    (data.video_options || []).forEach((opt) => {
+      const card = document.createElement("div");
+      card.className = `option-card ${opt.recommended ? "recommended" : ""}`;
+      let tagClass = "res-tag";
+      if (opt.height >= 2160) tagClass += " tag-4k";
+      else if (opt.height >= 1080) tagClass += " tag-1080p";
 
-        let tagClass = "res-tag";
-        if (opt.height >= 2160) tagClass += " tag-4k";
-        else if (opt.height >= 1080) tagClass += " tag-1080p";
-
-        card.innerHTML = `
-          ${opt.recommended ? '<span class="recommended-ribbon">Recommended</span>' : ""}
-          <div class="option-header">
-            <span class="${tagClass}">${opt.resolution}</span>
-            <div class="option-info">
-              <div class="option-title">${opt.label}</div>
-              <div class="option-meta">
-                <span>MP4</span> • <span>${opt.fps} FPS</span> • <span>${opt.size_estimate}</span>
-              </div>
-            </div>
+      card.innerHTML = `
+        ${opt.recommended ? '<span class="recommended-ribbon">Recommended</span>' : ""}
+        <div class="option-header">
+          <span class="${tagClass}">${escapeHtml(opt.resolution)}</span>
+          <div class="option-info">
+            <div class="option-title">${escapeHtml(opt.label)}</div>
+            <div class="option-meta">MP4 • ${escapeHtml(opt.fps)} FPS • ${escapeHtml(opt.size_estimate)}</div>
           </div>
-          <p class="option-details">Audio & Video merged seamlessly with FFmpeg</p>
-          <button class="btn-download-opt" data-qid="${opt.quality_id}" data-type="video" data-label="${opt.resolution} MP4">
-            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2">
-              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
-              <polyline points="7 10 12 15 17 10"></polyline>
-              <line x1="12" y1="15" x2="12" y2="3"></line>
-            </svg>
-            <span>Download ${opt.resolution}</span>
-          </button>
-        `;
-        videoOptionsGrid.appendChild(card);
-      });
-    }
+        </div>
+        <p class="option-details">Video + Audio merged cleanly via FFmpeg</p>
+        <button type="button" class="btn-download-opt" data-qid="${escapeHtml(opt.quality_id)}" data-type="video" data-label="${escapeHtml(opt.resolution)} MP4">
+          <span>Download ${escapeHtml(opt.resolution)}</span>
+        </button>
+      `;
+      videoOptionsGrid.appendChild(card);
+    });
 
     audioOptionsGrid.innerHTML = "";
-    if (data.audio_options && data.audio_options.length > 0) {
-      data.audio_options.forEach(opt => {
-        const card = document.createElement("div");
-        card.className = `option-card ${opt.recommended ? "recommended" : ""}`;
-
-        card.innerHTML = `
-          ${opt.recommended ? '<span class="recommended-ribbon">Best Quality</span>' : ""}
-          <div class="option-header">
-            <span class="res-tag tag-audio">${opt.format.toUpperCase()}</span>
-            <div class="option-info">
-              <div class="option-title">${opt.label}</div>
-              <div class="option-meta">
-                <span>${opt.format.toUpperCase()}</span> • <span>${opt.quality}</span>
-              </div>
-            </div>
+    (data.audio_options || []).forEach((opt) => {
+      const card = document.createElement("div");
+      card.className = `option-card ${opt.recommended ? "recommended" : ""}`;
+      card.innerHTML = `
+        ${opt.recommended ? '<span class="recommended-ribbon">Best Quality</span>' : ""}
+        <div class="option-header">
+          <span class="res-tag tag-audio">${escapeHtml(opt.format.toUpperCase())}</span>
+          <div class="option-info">
+            <div class="option-title">${escapeHtml(opt.label)}</div>
+            <div class="option-meta">${escapeHtml(opt.format.toUpperCase())} • ${escapeHtml(opt.quality)}</div>
           </div>
-          <p class="option-details">${opt.description}</p>
-          <button class="btn-download-opt" data-qid="${opt.quality_id}" data-type="audio" data-label="${opt.format.toUpperCase()} (${opt.quality})">
-            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2">
-              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
-              <polyline points="7 10 12 15 17 10"></polyline>
-              <line x1="12" y1="15" x2="12" y2="3"></line>
-            </svg>
-            <span>Extract ${opt.format.toUpperCase()}</span>
-          </button>
-        `;
-        audioOptionsGrid.appendChild(card);
-      });
-    }
+        </div>
+        <p class="option-details">${escapeHtml(opt.description)}</p>
+        <button type="button" class="btn-download-opt" data-qid="${escapeHtml(opt.quality_id)}" data-type="audio" data-label="${escapeHtml(opt.format.toUpperCase())} (${escapeHtml(opt.quality)})">
+          <span>Extract ${escapeHtml(opt.format.toUpperCase())}</span>
+        </button>
+      `;
+      audioOptionsGrid.appendChild(card);
+    });
 
-    document.querySelectorAll(".btn-download-opt").forEach(btn => {
+    document.querySelectorAll(".btn-download-opt").forEach((btn) => {
       btn.addEventListener("click", () => {
-        const qid = btn.getAttribute("data-qid");
-        const type = btn.getAttribute("data-type");
-        const label = btn.getAttribute("data-label");
-        startDownload(qid, type, label);
+        startDownload(
+          btn.getAttribute("data-qid"),
+          btn.getAttribute("data-type"),
+          btn.getAttribute("data-label")
+        );
       });
     });
   }
 
-  // Render Playlist Details
   function renderPlaylistDetails(data) {
     playlistThumb.src = data.thumbnail || "";
-    playlistTitle.textContent = data.title;
-    playlistUploader.textContent = `By ${data.uploader}`;
-    playlistItemCount.textContent = data.total_count;
+    playlistTitle.textContent = data.title || "Media Collection";
+    playlistUploader.textContent = `By ${data.uploader || "Creator"}`;
+    playlistItemCount.textContent = data.total_count || 0;
+    playlistPlatformLabel.textContent = `📁 ${(data.platform || "media").toUpperCase()} Collection`;
 
     playlistItemsList.innerHTML = "";
-    data.items.forEach((item, idx) => {
+    (data.items || []).forEach((item, idx) => {
       const row = document.createElement("div");
       row.className = "playlist-item-row";
       row.innerHTML = `
         <div class="playlist-item-check">
-          <input type="checkbox" class="playlist-checkbox" data-index="${idx}" checked />
+          <label>
+            <input type="checkbox" class="playlist-checkbox visually-fallback-checkbox" data-index="${idx}" checked />
+            <span class="sr-label"></span>
+          </label>
         </div>
-        <span class="playlist-item-index">${item.index}</span>
-        <img class="playlist-item-thumb" src="${item.thumbnail}" alt="thumb" loading="lazy" />
+        <span class="playlist-item-index">${escapeHtml(item.index)}</span>
+        <img class="playlist-item-thumb" src="${escapeHtml(item.thumbnail || "")}" alt="" loading="lazy" />
         <div class="playlist-item-info">
-          <div class="playlist-item-title" title="${item.title}">${item.title}</div>
-          <div class="playlist-item-duration">${item.duration_str}</div>
+          <div class="playlist-item-title" title="${escapeHtml(item.title)}">${escapeHtml(item.title)}</div>
+          <div class="playlist-item-duration">${escapeHtml(item.duration_str || "--:--")}</div>
         </div>
       `;
       playlistItemsList.appendChild(row);
@@ -301,63 +455,50 @@ document.addEventListener("DOMContentLoaded", () => {
 
     updateSelectedCount();
 
-    // Checkbox Listeners
     selectAllCheckbox.checked = true;
     selectAllCheckbox.onchange = () => {
       const checked = selectAllCheckbox.checked;
-      document.querySelectorAll(".playlist-checkbox").forEach(cb => cb.checked = checked);
+      document.querySelectorAll(".playlist-checkbox").forEach((cb) => (cb.checked = checked));
       updateSelectedCount();
     };
 
-    document.querySelectorAll(".playlist-checkbox").forEach(cb => {
-      cb.onchange = () => {
-        updateSelectedCount();
-      };
+    document.querySelectorAll(".playlist-checkbox").forEach((cb) => {
+      cb.onchange = () => updateSelectedCount();
     });
   }
 
   function updateSelectedCount() {
-    const total = document.querySelectorAll(".playlist-checkbox").length;
     const checked = document.querySelectorAll(".playlist-checkbox:checked").length;
     selectedCount.textContent = checked;
-    batchDownloadBtnText.textContent = `Download Selected (${checked} Videos) as ZIP`;
+    batchDownloadBtnText.textContent = `Download Selected (${checked}) as ZIP`;
     downloadPlaylistBtn.disabled = checked === 0;
   }
 
-  // Playlist Batch Download Trigger
   downloadPlaylistBtn.addEventListener("click", async () => {
     if (!currentMediaData || !currentMediaData.items) return;
-
     const checkedBoxes = Array.from(document.querySelectorAll(".playlist-checkbox:checked"));
     if (checkedBoxes.length === 0) {
-      showToast("Please select at least 1 video to download.", "error");
+      showToast("Select at least 1 item to download.", "error");
       return;
     }
 
-    const selectedItems = checkedBoxes.map(cb => {
-      const idx = parseInt(cb.getAttribute("data-index"));
-      return currentMediaData.items[idx];
-    });
+    const selectedItems = checkedBoxes.map((cb) => currentMediaData.items[parseInt(cb.getAttribute("data-index"), 10)]);
+    const [qualityId, formatType] = playlistFormatSelect.value.split("|");
+    const label = `Batch ZIP (${selectedItems.length} items)`;
 
-    const formatVal = playlistFormatSelect.value.split("|");
-    const qualityId = formatVal[0];
-    const formatType = formatVal[1];
-    const label = `Playlist ZIP (${selectedItems.length} items)`;
-
-    // Open Modal
     modalTitle.textContent = currentMediaData.title;
     modalQualityTag.textContent = label;
     stageBadge.className = "stage-badge downloading";
     stageBadge.textContent = "Batch Processing";
     progressPercent.textContent = "0%";
-    progressBar.style.width = "0%";
+    setProgressIndeterminate();
     metricDownloadedLabel.textContent = "Items";
     metricDownloaded.textContent = `0 / ${selectedItems.length}`;
     metricSpeed.textContent = "Initializing...";
     metricEta.textContent = "--:--";
-    modalStatusMsg.textContent = `Preparing download queue for ${selectedItems.length} videos...`;
+    modalStatusMsg.textContent = `Preparing download queue for ${selectedItems.length} items...`;
     directSaveBtn.classList.add("hidden");
-    downloadModal.classList.remove("hidden");
+    downloadModal.showModal();
 
     try {
       const res = await fetch("/api/playlist/download", {
@@ -367,28 +508,26 @@ document.addEventListener("DOMContentLoaded", () => {
           playlist_title: currentMediaData.title,
           items: selectedItems,
           quality_id: qualityId,
-          format_type: formatType
-        })
+          format_type: formatType,
+          cookies_text: getSavedCookiesText(),
+        }),
       });
-
       const json = await res.json();
       if (!res.ok || !json.success) {
-        throw new Error(json.detail || "Could not start playlist download.");
+        throw new Error(json.detail || "Could not start batch download.");
       }
-
       listenToProgress(json.task_id, label, true);
     } catch (err) {
       stageBadge.className = "stage-badge error";
       stageBadge.textContent = "Failed";
-      modalStatusMsg.textContent = err.message || "Failed to start playlist download.";
+      setProgressDeterminate(0);
+      modalStatusMsg.textContent = err.message || "Failed to start batch download.";
       showToast(err.message || "Download failed", "error");
     }
   });
 
-  // Single Video Download Trigger
   async function startDownload(qualityId, formatType, label) {
     if (!currentMediaData) return;
-
     if (activeEventSource) {
       activeEventSource.close();
       activeEventSource = null;
@@ -397,16 +536,16 @@ document.addEventListener("DOMContentLoaded", () => {
     modalTitle.textContent = currentMediaData.title;
     modalQualityTag.textContent = label;
     stageBadge.className = "stage-badge downloading";
-    stageBadge.textContent = "Downloading";
+    stageBadge.textContent = "Connecting";
     progressPercent.textContent = "0%";
-    progressBar.style.width = "0%";
+    setProgressIndeterminate();
     metricDownloadedLabel.textContent = "Downloaded";
     metricDownloaded.textContent = "0 MB / --";
     metricSpeed.textContent = "Connecting...";
     metricEta.textContent = "--:--";
-    modalStatusMsg.textContent = "Establishing connection to streaming server...";
+    modalStatusMsg.textContent = "Establishing stream pipeline...";
     directSaveBtn.classList.add("hidden");
-    downloadModal.classList.remove("hidden");
+    downloadModal.showModal();
 
     try {
       const res = await fetch("/api/download", {
@@ -416,25 +555,24 @@ document.addEventListener("DOMContentLoaded", () => {
           url: currentMediaData.webpage_url,
           quality_id: qualityId,
           format_type: formatType,
-          title: currentMediaData.title
-        })
+          title: currentMediaData.title,
+          cookies_text: getSavedCookiesText(),
+        }),
       });
-
       const json = await res.json();
       if (!res.ok || !json.success) {
         throw new Error(json.detail || "Could not initialize download.");
       }
-
       listenToProgress(json.task_id, label, false);
     } catch (err) {
       stageBadge.className = "stage-badge error";
       stageBadge.textContent = "Failed";
+      setProgressDeterminate(0);
       modalStatusMsg.textContent = err.message || "Failed to start download.";
       showToast(err.message || "Download failed", "error");
     }
   }
 
-  // SSE Progress Listener
   function listenToProgress(taskId, label, isPlaylist = false) {
     const sse = new EventSource(`/api/progress/${taskId}`);
     activeEventSource = sse;
@@ -443,8 +581,6 @@ document.addEventListener("DOMContentLoaded", () => {
       try {
         const data = JSON.parse(event.data);
         const percent = Math.min(Math.max(data.percent || 0, 0), 100);
-        progressPercent.textContent = `${percent.toFixed(1)}%`;
-        progressBar.style.width = `${percent}%`;
 
         if (isPlaylist || data.is_playlist) {
           metricDownloadedLabel.textContent = "Queue";
@@ -456,7 +592,7 @@ document.addEventListener("DOMContentLoaded", () => {
           metricDownloadedLabel.textContent = "Downloaded";
           metricDownloaded.textContent = `${data.downloaded || "0 MB"} / ${data.total || "--"}`;
           if (data.status === "downloading") {
-            modalStatusMsg.textContent = "Streaming chunks from YouTube CDN...";
+            modalStatusMsg.textContent = `Streaming from ${String(data.platform || "source").toUpperCase()}...`;
           }
         }
 
@@ -466,29 +602,36 @@ document.addEventListener("DOMContentLoaded", () => {
         if (data.status === "downloading") {
           stageBadge.className = "stage-badge downloading";
           stageBadge.textContent = isPlaylist ? "Batch Downloading" : "Downloading";
-        } else if (data.status === "converting") {
+          if (percent > 0) {
+            setProgressDeterminate(percent);
+            progressPercent.textContent = `${percent.toFixed(1)}%`;
+          } else {
+            setProgressIndeterminate();
+            progressPercent.textContent = "...";
+          }
+        } else if (data.status === "converting" || data.status === "compressing") {
           stageBadge.className = "stage-badge converting";
-          stageBadge.textContent = "Muxing / Processing";
-          modalStatusMsg.textContent = "Multiplexing video and high-fidelity audio streams with FFmpeg...";
-        } else if (data.status === "compressing") {
-          stageBadge.className = "stage-badge converting";
-          stageBadge.textContent = "Packaging ZIP";
-          modalStatusMsg.textContent = "Compressing all playlist files into a single ZIP archive...";
+          stageBadge.textContent = data.status === "compressing" ? "Packaging ZIP" : "Muxing / Converting";
+          setProgressIndeterminate();
+          progressPercent.textContent = "99%";
+          modalStatusMsg.textContent =
+            data.status === "compressing"
+              ? "Compressing downloaded items into a single ZIP archive..."
+              : "Merging audio & video streams with FFmpeg...";
         } else if (data.status === "completed" || data.ready_for_download) {
           stageBadge.className = "stage-badge completed";
           stageBadge.textContent = "Ready!";
+          setProgressDeterminate(100);
           progressPercent.textContent = "100%";
-          progressBar.style.width = "100%";
-          modalStatusMsg.textContent = "Success! File generated and ready to save.";
+          modalStatusMsg.textContent = "Success! Your file is ready.";
 
           const fileUrl = `/api/file/${taskId}`;
           directSaveBtn.href = fileUrl;
           directSaveBtn.classList.remove("hidden");
 
-          // Auto-trigger browser download
           const autoDownloadLink = document.createElement("a");
           autoDownloadLink.href = fileUrl;
-          autoDownloadLink.setAttribute("download", data.filename || (isPlaylist ? "playlist.zip" : "video.mp4"));
+          autoDownloadLink.setAttribute("download", data.filename || (isPlaylist ? "ayushtube_batch.zip" : "media.mp4"));
           document.body.appendChild(autoDownloadLink);
           autoDownloadLink.click();
           document.body.removeChild(autoDownloadLink);
@@ -498,8 +641,8 @@ document.addEventListener("DOMContentLoaded", () => {
             quality: label,
             filename: data.filename,
             date: new Date().toLocaleDateString(),
-            time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-            fileUrl: fileUrl
+            time: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
+            fileUrl,
           });
 
           showToast("Download ready! Saved to your device.", "success");
@@ -507,7 +650,8 @@ document.addEventListener("DOMContentLoaded", () => {
         } else if (data.status === "error") {
           stageBadge.className = "stage-badge error";
           stageBadge.textContent = "Error";
-          modalStatusMsg.textContent = data.error || "An error occurred during download.";
+          setProgressDeterminate(0);
+          modalStatusMsg.textContent = data.error || "Download failed. Try adding valid cookies if the site requires login.";
           showToast(data.error || "Download error", "error");
           sse.close();
         }
@@ -521,19 +665,9 @@ document.addEventListener("DOMContentLoaded", () => {
     };
   }
 
-  // Close Modal
-  closeModalBtn.addEventListener("click", () => {
-    downloadModal.classList.add("hidden");
-    if (activeEventSource) {
-      activeEventSource.close();
-      activeEventSource = null;
-    }
-  });
-
-  // History Management
   function getHistory() {
     try {
-      const raw = localStorage.getItem(STORAGE_KEY);
+      const raw = localStorage.getItem(HISTORY_KEY);
       return raw ? JSON.parse(raw) : [];
     } catch {
       return [];
@@ -544,33 +678,30 @@ document.addEventListener("DOMContentLoaded", () => {
     const list = getHistory();
     list.unshift(item);
     if (list.length > 25) list.pop();
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(list));
+    localStorage.setItem(HISTORY_KEY, JSON.stringify(list));
     updateHistoryBadge();
     renderHistoryDrawer();
   }
 
   function updateHistoryBadge() {
-    const list = getHistory();
-    historyBadge.textContent = list.length;
+    historyBadge.textContent = getHistory().length;
   }
 
   function renderHistoryDrawer() {
     const list = getHistory();
     historyList.innerHTML = "";
-
     if (list.length === 0) {
-      historyList.innerHTML = '<div class="history-empty">No downloads yet. Download your first video or playlist!</div>';
+      historyList.innerHTML = '<div class="history-empty">No downloads yet. Download your first video!</div>';
       return;
     }
-
-    list.forEach(item => {
+    list.forEach((item) => {
       const el = document.createElement("div");
       el.className = "history-item";
       el.innerHTML = `
-        <div class="history-item-title">${item.title}</div>
+        <div class="history-item-title">${escapeHtml(item.title)}</div>
         <div class="history-item-meta">
-          <span class="quality-pill">${item.quality}</span>
-          <span>${item.date} ${item.time}</span>
+          <span class="quality-pill">${escapeHtml(item.quality)}</span>
+          <span>${escapeHtml(item.date)} ${escapeHtml(item.time)}</span>
         </div>
       `;
       historyList.appendChild(el);
@@ -579,37 +710,28 @@ document.addEventListener("DOMContentLoaded", () => {
 
   historyToggleBtn.addEventListener("click", () => {
     renderHistoryDrawer();
-    historyDrawer.classList.remove("hidden");
-  });
-
-  closeHistoryBtn.addEventListener("click", () => {
-    historyDrawer.classList.add("hidden");
+    historyDrawer.showModal();
   });
 
   clearHistoryBtn.addEventListener("click", () => {
-    localStorage.removeItem(STORAGE_KEY);
+    localStorage.removeItem(HISTORY_KEY);
     updateHistoryBadge();
     renderHistoryDrawer();
     showToast("History cleared.", "success");
   });
 
-  // Toast System
   function showToast(message, type = "info") {
     const toast = document.createElement("div");
     toast.className = `toast toast-${type}`;
-    
-    let icon = "ℹ️";
-    if (type === "success") icon = "✅";
-    if (type === "error") icon = "❌";
-
-    toast.innerHTML = `<span>${icon}</span><span>${message}</span>`;
+    const icon = type === "success" ? "✅" : type === "error" ? "❌" : "ℹ️";
+    toast.innerHTML = `<span>${icon}</span><span>${escapeHtml(message)}</span>`;
     document.getElementById("toastContainer").appendChild(toast);
 
     setTimeout(() => {
       toast.style.opacity = "0";
-      toast.style.transform = "translateX(50px)";
-      toast.style.transition = "all 0.3s ease";
-      setTimeout(() => toast.remove(), 300);
+      toast.style.transform = "translateX(40px)";
+      toast.style.transition = "all 0.25s ease";
+      setTimeout(() => toast.remove(), 260);
     }, 3800);
   }
 });

@@ -1,0 +1,10 @@
+.git
+.github
+android
+downloads
+__pycache__
+*.pyc
+.venv
+venv
+*.apk
+*.jks

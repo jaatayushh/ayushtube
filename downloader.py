@@ -1,11 +1,14 @@
-﻿import os
+﻿import json
+import base64
+import os
 import re
-import uuid
+import shutil
+import tempfile
+import threading
 import time
 import zipfile
-import shutil
-import threading
-from typing import Dict, Any, Optional, List
+from typing import Any, Dict, List, Optional, Tuple
+from urllib.parse import urlparse
 
 try:
     import imageio_ffmpeg
@@ -13,7 +16,10 @@ try:
 except Exception:
     FFMPEG_PATH = shutil.which("ffmpeg") or "ffmpeg"
 
-# Serverless writable directory detection
+if not shutil.which(FFMPEG_PATH) and not os.path.exists(FFMPEG_PATH):
+    FFMPEG_PATH = shutil.which("ffmpeg") or "ffmpeg"
+
+# Serverless / Render writable directory detection
 if os.environ.get("VERCEL") or os.environ.get("AWS_LAMBDA_FUNCTION_NAME") or not os.access(".", os.W_OK):
     DOWNLOADS_DIR = "/tmp/downloads"
 else:
@@ -23,6 +29,7 @@ try:
     os.makedirs(DOWNLOADS_DIR, exist_ok=True)
 except Exception:
     DOWNLOADS_DIR = "/tmp"
+
 
 class TaskState:
     def __init__(self, task_id: str, url: str):
@@ -45,6 +52,7 @@ class TaskState:
         self.current_item = 0
         self.total_items = 0
         self.current_title = ""
+        self.platform = detect_platform(url)
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -62,15 +70,19 @@ class TaskState:
             "current_item": self.current_item,
             "total_items": self.total_items,
             "current_title": self.current_title,
-            "ready_for_download": self.status == "completed" and bool(self.filepath and os.path.exists(self.filepath))
+            "platform": self.platform,
+            "ready_for_download": self.status == "completed" and bool(self.filepath and os.path.exists(self.filepath)),
         }
+
 
 tasks: Dict[str, TaskState] = {}
 tasks_lock = threading.Lock()
 
+
 def get_task(task_id: str) -> Optional[TaskState]:
     with tasks_lock:
         return tasks.get(task_id)
+
 
 def cleanup_old_files(max_age_seconds: int = 3600):
     now = time.time()
@@ -92,14 +104,17 @@ def cleanup_old_files(max_age_seconds: int = 3600):
     except Exception:
         pass
 
+
 def format_bytes(b: int) -> str:
     if not b or b <= 0:
         return "Unknown"
+    val = float(b)
     for unit in ["B", "KB", "MB", "GB", "TB"]:
-        if b < 1024.0:
-            return f"{b:.1f} {unit}"
-        b /= 1024.0
-    return f"{b:.1f} PB"
+        if val < 1024.0:
+            return f"{val:.1f} {unit}"
+        val /= 1024.0
+    return f"{val:.1f} PB"
+
 
 def format_seconds(secs: Optional[int]) -> str:
     if secs is None or secs < 0:
@@ -110,40 +125,315 @@ def format_seconds(secs: Optional[int]) -> str:
         return f"{h:02d}:{m:02d}:{s:02d}"
     return f"{m:02d}:{s:02d}"
 
-def is_playlist_url(url: str) -> bool:
-    if "list=" in url and "watch?v=" not in url:
-        return True
-    if "/playlist?list=" in url:
-        return True
-    return False
 
-def extract_playlist_info(url: str) -> Dict[str, Any]:
-    import yt_dlp
-    ydl_opts = {
-        "quiet": True,
-        "no_warnings": True,
-        "extract_flat": "in_playlist",
-        "ffmpeg_location": FFMPEG_PATH,
-        "skip_download": True,
+def detect_platform(url: str) -> str:
+    host = (urlparse(url or "").netloc or "").lower()
+    if any(k in host for k in ("youtube.com", "youtu.be", "youtube-nocookie.com")):
+        return "youtube"
+    if "instagram.com" in host or "instagr.am" in host:
+        return "instagram"
+    if "tiktok.com" in host:
+        return "tiktok"
+    if any(k in host for k in ("twitter.com", "x.com", "t.co")):
+        return "twitter"
+    if "reddit.com" in host or "redd.it" in host:
+        return "reddit"
+    if "facebook.com" in host or "fb.watch" in host or "fb.com" in host:
+        return "facebook"
+    if "soundcloud.com" in host:
+        return "soundcloud"
+    if "vimeo.com" in host:
+        return "vimeo"
+    if "twitch.tv" in host:
+        return "twitch"
+    return "universal"
+
+
+def check_capabilities() -> Dict[str, Any]:
+    curl_cffi_available = False
+    try:
+        import curl_cffi  # noqa: F401
+        curl_cffi_available = True
+    except Exception:
+        pass
+
+    js_runtime = shutil.which("node") or shutil.which("deno") or shutil.which("bun")
+    server_cookies = bool(_read_env_cookies_text())
+    return {
+        "curl_cffi_available": curl_cffi_available,
+        "js_runtime_available": bool(js_runtime),
+        "server_cookies_configured": server_cookies,
     }
 
-    with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-        info = ydl.extract_info(url, download=False)
-        if not info:
-            raise ValueError("Failed to retrieve playlist information.")
 
-    entries = info.get("entries") or []
-    items = []
-    
+def _read_env_cookies_text() -> str:
+    raw = (os.environ.get("AYUSHTUBE_COOKIES") or os.environ.get("YT_COOKIES") or "").strip()
+    if raw:
+        if not raw.startswith("# Netscape") and not raw.startswith("[") and "\t" not in raw:
+            try:
+                decoded = base64.b64decode(raw).decode("utf-8", errors="ignore").strip()
+                if "\t" in decoded or decoded.startswith("[") or "# Netscape" in decoded:
+                    return decoded
+            except Exception:
+                pass
+        return raw
+
+    env_path = (os.environ.get("AYUSHTUBE_COOKIES_FILE") or "").strip()
+    if env_path and os.path.exists(env_path):
+        try:
+            with open(env_path, "r", encoding="utf-8", errors="ignore") as f:
+                return f.read().strip()
+        except Exception:
+            pass
+    return ""
+
+
+def normalize_cookies_content(raw_text: str) -> Tuple[str, Dict[str, Any]]:
+    """
+    Accepts either Netscape HTTP Cookie File format OR Cookie-Editor JSON array
+    and normalizes into Netscape cookies.txt format for yt-dlp.
+    """
+    text = (raw_text or "").strip()
+    if not text:
+        return "", {
+            "valid": False,
+            "format": "empty",
+            "cookie_count": 0,
+            "domains": [],
+            "youtube_ready": False,
+            "instagram_ready": False,
+        }
+
+    netscape_lines: List[str] = []
+    domains = set()
+    detected_format = "netscape"
+
+    # Try JSON array (Cookie-Editor / browser extension exports)
+    if text.startswith("[") or text.startswith("{"):
+        try:
+            parsed = json.loads(text)
+            items = parsed if isinstance(parsed, list) else parsed.get("cookies", [])
+            if isinstance(items, list):
+                detected_format = "json"
+                for c in items:
+                    if not isinstance(c, dict):
+                        continue
+                    domain = str(c.get("domain") or "").strip()
+                    name = str(c.get("name") or "").strip()
+                    value = str(c.get("value") or "")
+                    if not domain or not name:
+                        continue
+                    include_subdomains = "TRUE" if (not c.get("hostOnly", False) or domain.startswith(".")) else "FALSE"
+                    path = str(c.get("path") or "/")
+                    secure = "TRUE" if c.get("secure", False) else "FALSE"
+                    exp = int(float(c.get("expirationDate") or c.get("expires") or (time.time() + 86400 * 365)))
+                    netscape_lines.append(f"{domain}\t{include_subdomains}\t{path}\t{secure}\t{exp}\t{name}\t{value}")
+                    domains.add(domain.lstrip("."))
+        except Exception:
+            netscape_lines = []
+
+    if not netscape_lines:
+        detected_format = "netscape"
+        for line in text.splitlines():
+            stripped = line.strip()
+            if not stripped:
+                continue
+            if stripped.startswith("#HttpOnly_"):
+                parts = stripped.split("\t")
+                if len(parts) >= 7:
+                    netscape_lines.append(stripped)
+                    domains.add(parts[0].replace("#HttpOnly_", "").lstrip("."))
+                continue
+            if stripped.startswith("#"):
+                continue
+            parts = stripped.split("\t")
+            if len(parts) >= 7:
+                netscape_lines.append("\t".join(parts[:7]))
+                domains.add(parts[0].lstrip("."))
+
+    if not netscape_lines:
+        return "", {
+            "valid": False,
+            "format": detected_format,
+            "cookie_count": 0,
+            "domains": [],
+            "youtube_ready": False,
+            "instagram_ready": False,
+        }
+
+    normalized = "# Netscape HTTP Cookie File\n# Normalized by AyushTube\n" + "\n".join(netscape_lines) + "\n"
+    sorted_domains = sorted(domains)
+    yt_ready = any("youtube.com" in d or "google.com" in d for d in sorted_domains)
+    ig_ready = any("instagram.com" in d for d in sorted_domains)
+
+    return normalized, {
+        "valid": True,
+        "format": detected_format,
+        "cookie_count": len(netscape_lines),
+        "domains": sorted_domains[:20],
+        "youtube_ready": yt_ready,
+        "instagram_ready": ig_ready,
+    }
+
+
+def _create_temp_cookie_file(cookies_text: str) -> Optional[str]:
+    source_text = (cookies_text or "").strip() or _read_env_cookies_text()
+    if not source_text:
+        return None
+    normalized, stats = normalize_cookies_content(source_text)
+    if not stats.get("valid") or not normalized:
+        return None
+
+    fd, path = tempfile.mkstemp(prefix="ayushtube_ck_", suffix=".txt", dir=DOWNLOADS_DIR)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(normalized)
+        try:
+            os.chmod(path, 0o600)
+        except Exception:
+            pass
+        return path
+    except Exception:
+        try:
+            os.remove(path)
+        except Exception:
+            pass
+        return None
+
+
+def _remove_temp_cookie_file(path: Optional[str]):
+    if path and os.path.exists(path):
+        try:
+            os.remove(path)
+        except Exception:
+            pass
+
+
+def _build_base_ydl_opts(url: str, cookie_file: Optional[str] = None, quiet: bool = True) -> Dict[str, Any]:
+    platform = detect_platform(url)
+    opts: Dict[str, Any] = {
+        "quiet": quiet,
+        "no_warnings": True,
+        "ffmpeg_location": FFMPEG_PATH,
+        "nocheckcertificate": True,
+        "geo_bypass": True,
+        "retries": 3,
+        "fragment_retries": 3,
+        "socket_timeout": 20,
+        "http_headers": {
+            "User-Agent": (
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+                "(KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36"
+            ),
+            "Accept-Language": "en-US,en;q=0.9",
+        },
+    }
+
+    if cookie_file:
+        opts["cookiefile"] = cookie_file
+
+    # Enable JS runtime (node/deno) for yt-dlp EJS YouTube challenges when installed
+    if shutil.which("node"):
+        opts["js_runtimes"] = {"node": {}}
+    elif shutil.which("deno"):
+        opts["js_runtimes"] = {"deno": {}}
+
+    # Use curl_cffi browser impersonation if available (helps Instagram, TikTok, X, Cloudflare)
+    if platform in {"instagram", "tiktok", "twitter", "facebook", "reddit", "universal"}:
+        try:
+            from yt_dlp.networking.impersonate import ImpersonateTarget
+            opts["impersonate"] = ImpersonateTarget.from_str("chrome")
+        except Exception:
+            pass
+
+    return opts
+
+
+def _youtube_strategy_variants(cookie_file: Optional[str]) -> List[Dict[str, Any]]:
+    """
+    Produces ordered yt-dlp extractor_args fallback strategies for YouTube.
+    With cookies: web/mweb/tv work with authentication.
+    Without cookies: android_vr / tv_embedded / ios often bypass datacenter blocks.
+    """
+    if cookie_file:
+        return [
+            {},
+            {"extractor_args": {"youtube": {"player_client": ["web", "mweb", "tv"]}}},
+            {"extractor_args": {"youtube": {"player_client": ["tv", "web"]}}},
+        ]
+    return [
+        {"extractor_args": {"youtube": {"player_client": ["android_vr", "tv_embedded", "ios", "web"]}}},
+        {},
+        {"extractor_args": {"youtube": {"player_client": ["mweb", "ios"]}}},
+    ]
+
+
+def _extract_with_fallbacks(url: str, base_opts: Dict[str, Any], download: bool = False, cookie_file: Optional[str] = None) -> Dict[str, Any]:
+    import yt_dlp
+
+    platform = detect_platform(url)
+    strategies = _youtube_strategy_variants(cookie_file) if platform == "youtube" else [{}]
+    last_error: Optional[Exception] = None
+
+    for extra in strategies:
+        opts = dict(base_opts)
+        if extra:
+            opts.update(extra)
+        try:
+            with yt_dlp.YoutubeDL(opts) as ydl:
+                info = ydl.extract_info(url, download=download)
+                if info:
+                    return info
+        except Exception as exc:
+            last_error = exc
+            # Drop impersonate on retry if backend lacks curl_cffi target
+            if "impersonate" in opts and "impersonat" in str(exc).lower():
+                opts.pop("impersonate", None)
+                try:
+                    with yt_dlp.YoutubeDL(opts) as ydl:
+                        info = ydl.extract_info(url, download=download)
+                        if info:
+                            return info
+                except Exception as exc2:
+                    last_error = exc2
+
+    raise last_error or ValueError("Unable to extract media from the provided URL.")
+
+
+def is_playlist_url(url: str) -> bool:
+    if "youtube.com" in url or "youtu.be" in url:
+        if "list=" in url and "watch?v=" not in url:
+            return True
+        if "/playlist?list=" in url:
+            return True
+    return False
+
+
+def _build_playlist_payload(info: Dict[str, Any], original_url: str) -> Dict[str, Any]:
+    entries = [e for e in (info.get("entries") or []) if e]
+    items: List[Dict[str, Any]] = []
+    platform = detect_platform(original_url)
+
     for idx, entry in enumerate(entries):
-        if not entry:
-            continue
-        v_id = entry.get("id")
-        v_title = entry.get("title") or f"Video {idx + 1}"
+        v_id = entry.get("id") or f"item_{idx + 1}"
+        v_title = entry.get("title") or info.get("title") or f"Media Item {idx + 1}"
         v_duration = entry.get("duration") or 0
-        v_url = entry.get("url") or f"https://www.youtube.com/watch?v={v_id}"
+
+        # Preserve actual entry URL across Instagram carousels, TikTok, SoundCloud, YouTube, etc.
+        v_url = entry.get("webpage_url") or entry.get("url")
+        if not v_url and platform == "youtube" and entry.get("id"):
+            v_url = f"https://www.youtube.com/watch?v={entry['id']}"
+        elif v_url and not v_url.startswith("http") and platform == "youtube":
+            v_url = f"https://www.youtube.com/watch?v={v_url}"
+        elif not v_url:
+            v_url = original_url
+
         thumbs = entry.get("thumbnails") or []
-        t_url = thumbs[-1].get("url") if thumbs else f"https://i.ytimg.com/vi/{v_id}/hqdefault.jpg"
+        t_url = entry.get("thumbnail") or (thumbs[-1].get("url") if thumbs else "")
+        if not t_url and platform == "youtube" and entry.get("id"):
+            t_url = f"https://i.ytimg.com/vi/{entry['id']}/hqdefault.jpg"
+        if not t_url:
+            t_url = info.get("thumbnail") or ""
 
         items.append({
             "index": idx + 1,
@@ -152,210 +442,330 @@ def extract_playlist_info(url: str) -> Dict[str, Any]:
             "duration": v_duration,
             "duration_str": format_seconds(v_duration),
             "url": v_url,
-            "thumbnail": t_url
+            "thumbnail": t_url,
         })
 
-    best_thumb = items[0]["thumbnail"] if items else ""
+    best_thumb = info.get("thumbnail") or (items[0]["thumbnail"] if items else "")
 
     return {
         "is_playlist": True,
+        "platform": platform,
         "id": info.get("id"),
-        "title": info.get("title", "YouTube Playlist"),
-        "uploader": info.get("uploader") or info.get("channel", "Unknown Channel"),
+        "title": info.get("title") or ("Instagram Collection" if platform == "instagram" else "Media Playlist"),
+        "uploader": info.get("uploader") or info.get("channel") or info.get("uploader_id") or "Unknown Creator",
         "thumbnail": best_thumb,
         "total_count": len(items),
         "items": items,
-        "webpage_url": info.get("webpage_url") or url
+        "webpage_url": info.get("webpage_url") or original_url,
     }
 
-def extract_video_info(url: str) -> Dict[str, Any]:
-    import yt_dlp
+
+def extract_playlist_info(url: str, cookies_text: str = "") -> Dict[str, Any]:
+    cookie_file = _create_temp_cookie_file(cookies_text)
+    try:
+        ydl_opts = _build_base_ydl_opts(url, cookie_file=cookie_file)
+        ydl_opts.update({
+            "extract_flat": "in_playlist",
+            "skip_download": True,
+        })
+        info = _extract_with_fallbacks(url, ydl_opts, download=False, cookie_file=cookie_file)
+        return _build_playlist_payload(info, url)
+    finally:
+        _remove_temp_cookie_file(cookie_file)
+
+
+def extract_video_info(url: str, cookies_text: str = "") -> Dict[str, Any]:
     if is_playlist_url(url):
-        return extract_playlist_info(url)
+        return extract_playlist_info(url, cookies_text=cookies_text)
 
-    ydl_opts = {
-        "quiet": True,
-        "no_warnings": True,
-        "extract_flat": False,
-        "ffmpeg_location": FFMPEG_PATH,
-        "skip_download": True,
-    }
+    cookie_file = _create_temp_cookie_file(cookies_text)
+    try:
+        ydl_opts = _build_base_ydl_opts(url, cookie_file=cookie_file)
+        ydl_opts.update({
+            "extract_flat": False,
+            "skip_download": True,
+        })
+        info = _extract_with_fallbacks(url, ydl_opts, download=False, cookie_file=cookie_file)
 
-    with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-        info = ydl.extract_info(url, download=False)
-        if not info:
-            raise ValueError("Failed to retrieve video information.")
+        # Handles Instagram carousels, TikTok albums, YouTube mixes, etc.
+        if info.get("_type") == "playlist" and info.get("entries"):
+            entries = [e for e in info.get("entries", []) if e]
+            if len(entries) > 1:
+                return _build_playlist_payload(info, url)
+            if len(entries) == 1 and isinstance(entries[0], dict):
+                info = entries[0]
 
-    if info.get("_type") == "playlist" and "entries" in info:
-        return extract_playlist_info(url)
+        formats = info.get("formats") or []
+        video_resolutions: Dict[int, Dict[str, Any]] = {}
+        has_any_video = False
 
-    formats = info.get("formats", [])
-    video_resolutions = {}
-    
-    for f in formats:
-        height = f.get("height")
-        vcodec = f.get("vcodec", "none")
-        acodec = f.get("acodec", "none")
-        
-        if height and vcodec != "none":
-            fps = f.get("fps") or 30
-            filesize = f.get("filesize") or f.get("filesize_approx") or 0
-            
-            if height not in video_resolutions or (filesize > video_resolutions[height].get("filesize", 0)):
-                video_resolutions[height] = {
-                    "height": height,
-                    "fps": fps,
-                    "ext": f.get("ext", "mp4"),
-                    "filesize": filesize,
-                    "format_id": f.get("format_id"),
-                    "tbr": f.get("tbr") or 0
-                }
+        for f in formats:
+            vcodec = f.get("vcodec") or "none"
+            width = f.get("width") or 0
+            height = f.get("height") or 0
 
-    standard_heights = [
-        (2160, "4K Ultra HD", "2160p"),
-        (1440, "2K Quad HD", "1440p"),
-        (1080, "Full HD", "1080p"),
-        (720, "HD", "720p"),
-        (480, "Standard Definition", "480p"),
-        (360, "Low Definition", "360p"),
-        (240, "Mobile", "240p")
-    ]
-    
-    available_video_options = []
-    for height_val, label, res_tag in standard_heights:
-        matched_height = None
-        for h in sorted(video_resolutions.keys(), reverse=True):
-            if h >= height_val * 0.95 and h <= height_val * 1.05:
-                matched_height = h
-                break
-        
-        if matched_height:
-            v_info = video_resolutions[matched_height]
-            fps = v_info["fps"]
-            fps_str = f" {fps}fps" if fps and fps > 30 else ""
-            size_est = format_bytes(v_info["filesize"]) if v_info["filesize"] else "Auto"
-            
+            # Ignore storyboard/mhtml frames
+            if f.get("ext") == "mhtml" or (f.get("format_note") or "").lower() == "storyboard":
+                continue
+
+            if vcodec != "none" or (height > 0 and f.get("acodec") == "none") or (height > 0 and f.get("ext") in ("mp4", "webm", "mov")):
+                has_any_video = True
+                # Use short-side pixel dimension so vertical Reels/Shorts (1080x1920) classify cleanly as 1080p!
+                if width > 0 and height > 0:
+                    eff_height = min(width, height)
+                else:
+                    eff_height = height
+
+                if eff_height > 0:
+                    fps = f.get("fps") or 30
+                    filesize = f.get("filesize") or f.get("filesize_approx") or 0
+                    prev = video_resolutions.get(eff_height)
+                    if not prev or filesize > prev.get("filesize", 0):
+                        video_resolutions[eff_height] = {
+                            "height": eff_height,
+                            "fps": fps,
+                            "ext": f.get("ext", "mp4"),
+                            "filesize": filesize,
+                            "format_id": f.get("format_id"),
+                            "tbr": f.get("tbr") or 0,
+                        }
+
+        standard_heights = [
+            (2160, "4K Ultra HD", "2160p"),
+            (1440, "2K Quad HD", "1440p"),
+            (1080, "Full HD", "1080p"),
+            (720, "HD", "720p"),
+            (480, "Standard Definition", "480p"),
+            (360, "Low Definition", "360p"),
+            (240, "Mobile", "240p"),
+        ]
+
+        available_video_options: List[Dict[str, Any]] = []
+        for height_val, label, res_tag in standard_heights:
+            matched_height = None
+            for h in sorted(video_resolutions.keys(), reverse=True):
+                if height_val * 0.90 <= h <= height_val * 1.08:
+                    matched_height = h
+                    break
+            if matched_height:
+                v_info = video_resolutions[matched_height]
+                fps = v_info["fps"]
+                fps_str = f" {int(fps)}fps" if fps and fps > 30 else ""
+                size_est = format_bytes(v_info["filesize"]) if v_info["filesize"] else "Auto"
+                available_video_options.append({
+                    "type": "video",
+                    "quality_id": f"video_{height_val}",
+                    "resolution": res_tag,
+                    "label": f"{label} ({res_tag}{fps_str})",
+                    "height": height_val,
+                    "fps": int(fps) if fps else 30,
+                    "format": "mp4",
+                    "size_estimate": size_est,
+                    "recommended": False,
+                })
+
+        if not available_video_options and video_resolutions:
+            max_h = max(video_resolutions.keys())
+            v_info = video_resolutions[max_h]
             available_video_options.append({
                 "type": "video",
-                "quality_id": f"video_{height_val}",
-                "resolution": res_tag,
-                "label": f"{label} ({res_tag}{fps_str})",
-                "height": height_val,
-                "fps": fps,
+                "quality_id": f"video_{max_h}",
+                "resolution": f"{max_h}p",
+                "label": f"Best Quality ({max_h}p)",
+                "height": max_h,
+                "fps": int(v_info.get("fps") or 30),
                 "format": "mp4",
-                "size_estimate": size_est,
-                "recommended": height_val == 1080 or (height_val == 720 and not any(o["height"] == 1080 for o in available_video_options))
+                "size_estimate": format_bytes(v_info.get("filesize") or 0) if v_info.get("filesize") else "Auto",
+                "recommended": True,
             })
 
-    if not available_video_options and video_resolutions:
-        max_h = max(video_resolutions.keys())
-        available_video_options.append({
-            "type": "video",
-            "quality_id": f"video_{max_h}",
-            "resolution": f"{max_h}p",
-            "label": f"Best Quality ({max_h}p)",
-            "height": max_h,
-            "fps": 30,
-            "format": "mp4",
-            "size_estimate": "Auto",
-            "recommended": True
-        })
+        # Always include a guaranteed Best Available option when video streams exist (great for Instagram/TikTok/X/Reddit)
+        if not available_video_options and (has_any_video or info.get("url")):
+            available_video_options.append({
+                "type": "video",
+                "quality_id": "video_best",
+                "resolution": "BEST",
+                "label": "Best Available MP4",
+                "height": 1080,
+                "fps": 30,
+                "format": "mp4",
+                "size_estimate": format_bytes(info.get("filesize") or info.get("filesize_approx") or 0) or "Original",
+                "recommended": True,
+            })
+        elif available_video_options:
+            # Mark 1080p (or highest available below/at 1080p) as recommended
+            rec_set = False
+            for opt in available_video_options:
+                if opt["height"] == 1080:
+                    opt["recommended"] = True
+                    rec_set = True
+                    break
+            if not rec_set:
+                available_video_options[0]["recommended"] = True
 
-    if not available_video_options:
-        available_video_options.append({
-            "type": "video",
-            "quality_id": "video_best",
-            "resolution": "HD",
-            "label": "Original Video Stream",
-            "height": 720,
-            "fps": 30,
-            "format": "mp4",
-            "size_estimate": "Original",
-            "recommended": True
-        })
+        available_audio_options = [
+            {
+                "type": "audio",
+                "quality_id": "audio_mp3_320",
+                "format": "mp3",
+                "quality": "320 kbps",
+                "label": "MP3 High Fidelity (320 kbps)",
+                "description": "Studio quality MP3 with embedded metadata & cover art",
+                "recommended": True,
+            },
+            {
+                "type": "audio",
+                "quality_id": "audio_mp3_192",
+                "format": "mp3",
+                "quality": "192 kbps",
+                "label": "MP3 Standard (192 kbps)",
+                "description": "Balanced file size and crisp stereo audio",
+                "recommended": False,
+            },
+            {
+                "type": "audio",
+                "quality_id": "audio_m4a",
+                "format": "m4a",
+                "quality": "AAC Original",
+                "label": "M4A Original Audio",
+                "description": "Native AAC stream without lossy re-encoding",
+                "recommended": False,
+            },
+            {
+                "type": "audio",
+                "quality_id": "audio_flac",
+                "format": "flac",
+                "quality": "Lossless FLAC",
+                "label": "FLAC Lossless Audio",
+                "description": "Uncompromised lossless archive container",
+                "recommended": False,
+            },
+            {
+                "type": "audio",
+                "quality_id": "audio_wav",
+                "format": "wav",
+                "quality": "Uncompressed WAV",
+                "label": "WAV Lossless Audio",
+                "description": "PCM uncompressed studio audio",
+                "recommended": False,
+            },
+        ]
 
-    available_audio_options = [
-        {
-            "type": "audio",
-            "quality_id": "audio_mp3_320",
-            "format": "mp3",
-            "quality": "320 kbps",
-            "label": "MP3 High Fidelity (320 kbps)",
-            "description": "Studio Quality MP3 with album artwork",
-            "recommended": True
-        },
-        {
-            "type": "audio",
-            "quality_id": "audio_mp3_192",
-            "format": "mp3",
-            "quality": "192 kbps",
-            "label": "MP3 Standard (192 kbps)",
-            "description": "Balanced size and quality",
-            "recommended": False
-        },
-        {
-            "type": "audio",
-            "quality_id": "audio_m4a",
-            "format": "m4a",
-            "quality": "AAC Original",
-            "label": "M4A Original Audio",
-            "description": "Native AAC audio stream without re-encoding",
-            "recommended": False
-        },
-        {
-            "type": "audio",
-            "quality_id": "audio_wav",
-            "format": "wav",
-            "quality": "Lossless WAV",
-            "label": "WAV Lossless Audio",
-            "description": "Uncompressed audio stream",
-            "recommended": False
+        thumbnails = info.get("thumbnails") or []
+        best_thumb = info.get("thumbnail") or ""
+        if thumbnails:
+            best_thumb = (
+                sorted(
+                    thumbnails,
+                    key=lambda t: (t.get("width") or 0) * (t.get("height") or 0),
+                    reverse=True,
+                )[0].get("url")
+                or best_thumb
+            )
+
+        duration = info.get("duration") or 0
+        raw_desc = (info.get("description") or "").strip()
+
+        return {
+            "is_playlist": False,
+            "platform": detect_platform(info.get("webpage_url") or url),
+            "id": info.get("id"),
+            "title": info.get("title") or info.get("fulltitle") or "AyushTube Media",
+            "uploader": info.get("uploader") or info.get("channel") or info.get("uploader_id") or "Creator",
+            "uploader_url": info.get("uploader_url") or info.get("channel_url") or "",
+            "thumbnail": best_thumb,
+            "duration": duration,
+            "duration_str": format_seconds(duration),
+            "view_count": f"{info.get('view_count', 0):,}" if info.get("view_count") else "N/A",
+            "upload_date": info.get("upload_date") or "",
+            "webpage_url": info.get("webpage_url") or url,
+            "description": raw_desc[:280] + ("..." if len(raw_desc) > 280 else ""),
+            "video_options": available_video_options,
+            "audio_options": available_audio_options,
         }
-    ]
+    finally:
+        _remove_temp_cookie_file(cookie_file)
 
-    thumbnails = info.get("thumbnails", [])
-    best_thumb = info.get("thumbnail")
-    if thumbnails:
-        best_thumb = sorted(thumbnails, key=lambda t: (t.get("width") or 0) * (t.get("height") or 0), reverse=True)[0].get("url") or best_thumb
 
-    duration = info.get("duration") or 0
-    duration_str = format_seconds(duration)
+def _apply_format_options(ydl_opts: Dict[str, Any], quality_id: str, format_type: str):
+    if format_type == "audio":
+        if quality_id == "audio_m4a":
+            ydl_opts.update({
+                "format": "bestaudio[ext=m4a]/bestaudio/best",
+                "postprocessors": [
+                    {"key": "FFmpegExtractAudio", "preferredcodec": "m4a"},
+                    {"key": "FFmpegMetadata", "add_metadata": True},
+                ],
+            })
+        elif quality_id == "audio_flac":
+            ydl_opts.update({
+                "format": "bestaudio/best",
+                "postprocessors": [
+                    {"key": "FFmpegExtractAudio", "preferredcodec": "flac"},
+                    {"key": "FFmpegMetadata", "add_metadata": True},
+                ],
+            })
+        elif quality_id == "audio_wav":
+            ydl_opts.update({
+                "format": "bestaudio/best",
+                "postprocessors": [
+                    {"key": "FFmpegExtractAudio", "preferredcodec": "wav"},
+                ],
+            })
+        else:
+            bitrate = "320" if "320" in quality_id else "192"
+            ydl_opts.update({
+                "format": "bestaudio/best",
+                "postprocessors": [
+                    {"key": "FFmpegExtractAudio", "preferredcodec": "mp3", "preferredquality": bitrate},
+                    {"key": "FFmpegMetadata", "add_metadata": True},
+                ],
+            })
+    else:
+        if quality_id == "video_best":
+            ydl_opts.update({
+                "format": "bestvideo*+bestaudio/best",
+                "merge_output_format": "mp4",
+            })
+        else:
+            match = re.search(r"video_(\d+)", quality_id)
+            target_h = int(match.group(1)) if match else 1080
+            # Match both landscape (height<=target) and portrait Reels/Shorts (width<=target or min-dimension)
+            ydl_opts.update({
+                "format": (
+                    f"bestvideo[height<={target_h}][ext=mp4]+bestaudio[ext=m4a]/"
+                    f"bestvideo[width<={target_h}][ext=mp4]+bestaudio[ext=m4a]/"
+                    f"bestvideo[height<={target_h}]+bestaudio/"
+                    f"bestvideo[width<={target_h}]+bestaudio/"
+                    f"best[height<={target_h}]/best[width<={target_h}]/best"
+                ),
+                "merge_output_format": "mp4",
+            })
 
-    return {
-        "is_playlist": False,
-        "id": info.get("id"),
-        "title": info.get("title", "Unknown Title"),
-        "uploader": info.get("uploader") or info.get("channel", "Unknown Creator"),
-        "uploader_url": info.get("uploader_url") or info.get("channel_url", ""),
-        "thumbnail": best_thumb,
-        "duration": duration,
-        "duration_str": duration_str,
-        "view_count": f"{info.get('view_count', 0):,}" if info.get("view_count") else "N/A",
-        "upload_date": info.get("upload_date") or "",
-        "webpage_url": info.get("webpage_url") or url,
-        "description": (info.get("description") or "")[:280] + ("..." if len(info.get("description") or "") > 280 else ""),
-        "video_options": available_video_options,
-        "audio_options": available_audio_options
-    }
 
-def start_download_thread(task_id: str, url: str, quality_id: str, format_type: str, title: str):
-    import yt_dlp
+def start_download_thread(
+    task_id: str,
+    url: str,
+    quality_id: str,
+    format_type: str,
+    title: str,
+    cookies_text: str = "",
+):
     task = get_task(task_id)
     if not task:
         return
 
     cleanup_old_files()
+    cookie_file = _create_temp_cookie_file(cookies_text)
 
     def progress_hook(d):
         t = get_task(task_id)
         if not t:
             return
-
         if d["status"] == "downloading":
             t.status = "downloading"
             total = d.get("total_bytes") or d.get("total_bytes_estimate") or 0
             downloaded = d.get("downloaded_bytes") or 0
-            
             if total > 0:
                 t.percent = (downloaded / total) * 100.0
                 t.total_bytes = total
@@ -366,124 +776,72 @@ def start_download_thread(task_id: str, url: str, quality_id: str, format_type: 
                     t.percent = float(raw_p)
                 except Exception:
                     pass
-
             t.downloaded_bytes = downloaded
             t.downloaded_str = format_bytes(downloaded)
-
             speed = d.get("speed")
-            if speed:
-                t.speed = f"{format_bytes(int(speed))}/s"
-            else:
-                t.speed = d.get("_speed_str", "Calculating...")
-
+            t.speed = f"{format_bytes(int(speed))}/s" if speed else d.get("_speed_str", "Calculating...")
             eta = d.get("eta")
-            if eta is not None:
-                t.eta = format_seconds(eta)
-            else:
-                t.eta = d.get("_eta_str", "--:--")
-
+            t.eta = format_seconds(eta) if eta is not None else d.get("_eta_str", "--:--")
         elif d["status"] == "finished":
             t.status = "converting"
             t.percent = 99.0
-            t.speed = "Finishing..."
+            t.speed = "Muxing..."
             t.eta = "Moments"
 
-    out_tmpl = os.path.join(DOWNLOADS_DIR, f"{task_id}_%(title).150s.%(ext)s")
-
-    ydl_opts: Dict[str, Any] = {
+    out_tmpl = os.path.join(DOWNLOADS_DIR, f"{task_id}_%(title).120s.%(ext)s")
+    ydl_opts = _build_base_ydl_opts(url, cookie_file=cookie_file)
+    ydl_opts.update({
         "outtmpl": out_tmpl,
-        "ffmpeg_location": FFMPEG_PATH,
         "progress_hooks": [progress_hook],
-        "quiet": True,
-        "no_warnings": True,
         "windowsfilenames": True,
         "writethumbnail": False,
-        "overwrites": True
-    }
+        "overwrites": True,
+        "noplaylist": True,
+    })
+    _apply_format_options(ydl_opts, quality_id, format_type)
 
     try:
         task.status = "downloading"
         task.title = title
+        _extract_with_fallbacks(url, ydl_opts, download=True, cookie_file=cookie_file)
 
-        if format_type == "audio":
-            if quality_id == "audio_m4a":
-                ydl_opts.update({
-                    "format": "bestaudio[ext=m4a]/bestaudio/best",
-                    "postprocessors": [{
-                        "key": "FFmpegExtractAudio",
-                        "preferredcodec": "m4a",
-                    }]
-                })
-            elif quality_id == "audio_wav":
-                ydl_opts.update({
-                    "format": "bestaudio/best",
-                    "postprocessors": [{
-                        "key": "FFmpegExtractAudio",
-                        "preferredcodec": "wav",
-                    }]
-                })
-            else:
-                bitrate = "320" if "320" in quality_id else "192"
-                ydl_opts.update({
-                    "format": "bestaudio/best",
-                    "postprocessors": [
-                        {
-                            "key": "FFmpegExtractAudio",
-                            "preferredcodec": "mp3",
-                            "preferredquality": bitrate,
-                        },
-                        {
-                            "key": "FFmpegMetadata",
-                            "add_metadata": True,
-                        }
-                    ]
-                })
+        matched_file = None
+        for f in sorted(os.listdir(DOWNLOADS_DIR)):
+            if f.startswith(task_id + "_") and not f.endswith(".part") and not f.endswith(".ytdl"):
+                matched_file = os.path.join(DOWNLOADS_DIR, f)
+                break
+
+        if matched_file and os.path.exists(matched_file):
+            task.filepath = matched_file
+            base_name = os.path.basename(matched_file)
+            task.filename = base_name[len(task_id) + 1:]
+            task.status = "completed"
+            task.percent = 100.0
+            task.speed = "Done"
+            task.eta = "00:00"
         else:
-            if quality_id == "video_best":
-                ydl_opts.update({
-                    "format": "bestvideo+bestaudio/best",
-                    "merge_output_format": "mp4"
-                })
-            else:
-                match = re.search(r"video_(\d+)", quality_id)
-                target_h = int(match.group(1)) if match else 1080
-                ydl_opts.update({
-                    "format": f"bestvideo[height<={target_h}][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<={target_h}] circuit",
-                    "format": f"bestvideo[height<={target_h}][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<={target_h}]+bestaudio/best[height<={target_h}]/best",
-                    "merge_output_format": "mp4"
-                })
-
-        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-            ydl.extract_info(url, download=True)
-            matched_file = None
-            for f in os.listdir(DOWNLOADS_DIR):
-                if f.startswith(task_id):
-                    matched_file = os.path.join(DOWNLOADS_DIR, f)
-                    break
-
-            if matched_file and os.path.exists(matched_file):
-                task.filepath = matched_file
-                base_name = os.path.basename(matched_file)
-                clean_name = base_name[len(task_id) + 1:]
-                task.filename = clean_name
-                task.status = "completed"
-                task.percent = 100.0
-                task.speed = "Done"
-                task.eta = "00:00"
-            else:
-                raise FileNotFoundError("Output file was not generated properly.")
-
+            raise FileNotFoundError("Output file was not generated properly.")
     except Exception as e:
         task.status = "error"
         task.error_msg = str(e)
+    finally:
+        _remove_temp_cookie_file(cookie_file)
 
-def start_playlist_download_thread(task_id: str, items: List[Dict[str, Any]], quality_id: str, format_type: str, playlist_title: str):
-    import yt_dlp
+
+def start_playlist_download_thread(
+    task_id: str,
+    items: List[Dict[str, Any]],
+    quality_id: str,
+    format_type: str,
+    playlist_title: str,
+    cookies_text: str = "",
+):
     task = get_task(task_id)
     if not task:
         return
 
     cleanup_old_files()
+    cookie_file = _create_temp_cookie_file(cookies_text)
 
     task.is_playlist = True
     task.total_items = len(items)
@@ -492,20 +850,22 @@ def start_playlist_download_thread(task_id: str, items: List[Dict[str, Any]], qu
 
     playlist_temp_dir = os.path.join(DOWNLOADS_DIR, f"playlist_{task_id}")
     os.makedirs(playlist_temp_dir, exist_ok=True)
-    downloaded_files = []
+    downloaded_files: List[str] = []
 
     try:
         for idx, item in enumerate(items):
             task.current_item = idx + 1
-            task.current_title = item.get("title", f"Video {idx+1}")
+            task.current_title = item.get("title", f"Item {idx + 1}")
             item_url = item.get("url")
-            
-            base_percent = (idx / len(items)) * 100.0
+            if not item_url:
+                continue
+
+            base_percent = (idx / max(len(items), 1)) * 100.0
             task.percent = base_percent
             task.total_str = f"{len(items)} items"
             task.downloaded_str = f"Item {idx + 1} of {len(items)}"
 
-            def item_progress_hook(d):
+            def item_progress_hook(d, _base=base_percent):
                 t = get_task(task_id)
                 if not t:
                     return
@@ -513,73 +873,48 @@ def start_playlist_download_thread(task_id: str, items: List[Dict[str, Any]], qu
                     total = d.get("total_bytes") or d.get("total_bytes_estimate") or 0
                     downloaded = d.get("downloaded_bytes") or 0
                     item_p = (downloaded / total) if total > 0 else 0
-                    t.percent = base_percent + (item_p * (100.0 / len(items)))
+                    t.percent = _base + (item_p * (100.0 / max(len(items), 1)))
                     speed = d.get("speed")
                     t.speed = f"{format_bytes(int(speed))}/s" if speed else "Downloading..."
                     t.eta = format_seconds(d.get("eta"))
 
-            out_tmpl = os.path.join(playlist_temp_dir, f"{idx+1:02d}_%(title).100s.%(ext)s")
-            ydl_opts: Dict[str, Any] = {
+            out_tmpl = os.path.join(playlist_temp_dir, f"{idx + 1:02d}_%(title).100s.%(ext)s")
+            ydl_opts = _build_base_ydl_opts(item_url, cookie_file=cookie_file)
+            ydl_opts.update({
                 "outtmpl": out_tmpl,
-                "ffmpeg_location": FFMPEG_PATH,
                 "progress_hooks": [item_progress_hook],
-                "quiet": True,
-                "no_warnings": True,
                 "windowsfilenames": True,
-                "overwrites": True
-            }
-
-            if format_type == "audio":
-                bitrate = "320" if "320" in quality_id else "192"
-                ydl_opts.update({
-                    "format": "bestaudio/best",
-                    "postprocessors": [
-                        {
-                            "key": "FFmpegExtractAudio",
-                            "preferredcodec": "mp3",
-                            "preferredquality": bitrate,
-                        },
-                        {
-                            "key": "FFmpegMetadata",
-                            "add_metadata": True,
-                        }
-                    ]
-                })
-            else:
-                match = re.search(r"video_(\d+)", quality_id)
-                target_h = int(match.group(1)) if match else 720
-                ydl_opts.update({
-                    "format": f"bestvideo[height<={target_h}][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<={target_h}]+bestaudio/best[height<={target_h}]/best",
-                    "merge_output_format": "mp4"
-                })
+                "overwrites": True,
+                "noplaylist": True,
+            })
+            _apply_format_options(ydl_opts, quality_id, format_type)
 
             try:
-                with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-                    ydl.extract_info(item_url, download=True)
+                _extract_with_fallbacks(item_url, ydl_opts, download=True, cookie_file=cookie_file)
             except Exception as item_err:
                 print(f"Skipping failed item {item_url}: {item_err}")
                 continue
 
         for root, _, files in os.walk(playlist_temp_dir):
-            for f in files:
-                downloaded_files.append(os.path.join(root, f))
+            for f in sorted(files):
+                if not f.endswith(".part") and not f.endswith(".ytdl"):
+                    downloaded_files.append(os.path.join(root, f))
 
         if not downloaded_files:
-            raise RuntimeError("No files were successfully downloaded from the playlist.")
+            raise RuntimeError("No files could be downloaded. Add valid cookies if the source requires login.")
 
         task.status = "compressing"
         task.speed = "Packaging ZIP..."
         task.eta = "Moments"
         task.percent = 98.0
 
-        clean_p_title = re.sub(r'[\\/*?:"<>|]', "", playlist_title)[:50].strip() or "Playlist"
+        clean_p_title = re.sub(r'[\\/*?:"<>|]', "", playlist_title)[:50].strip() or "AyushTube_Batch"
         zip_filename = f"{clean_p_title}.zip"
         zip_filepath = os.path.join(DOWNLOADS_DIR, f"{task_id}_{zip_filename}")
 
-        with zipfile.ZipFile(zip_filepath, 'w', zipfile.ZIP_DEFLATED) as zipf:
+        with zipfile.ZipFile(zip_filepath, "w", zipfile.ZIP_DEFLATED) as zipf:
             for file_p in downloaded_files:
-                arcname = os.path.basename(file_p)
-                zipf.write(file_p, arcname)
+                zipf.write(file_p, os.path.basename(file_p))
 
         shutil.rmtree(playlist_temp_dir, ignore_errors=True)
 
@@ -589,8 +924,9 @@ def start_playlist_download_thread(task_id: str, items: List[Dict[str, Any]], qu
         task.percent = 100.0
         task.speed = "Done"
         task.eta = "00:00"
-
     except Exception as e:
         task.status = "error"
         task.error_msg = str(e)
         shutil.rmtree(playlist_temp_dir, ignore_errors=True)
+    finally:
+        _remove_temp_cookie_file(cookie_file)

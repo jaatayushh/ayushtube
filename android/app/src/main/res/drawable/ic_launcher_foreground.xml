@@ -1,0 +1,30 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Glowing Crimson-Indigo Rounded Squircle Badge -->
+    <path
+        android:pathData="M37,29 L71,29 A10,10 0 0,1 81,39 L81,69 A10,10 0 0,1 71,79 L37,79 A10,10 0 0,1 27,69 L27,39 A10,10 0 0,1 37,29 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:startX="27"
+                android:startY="29"
+                android:endX="81"
+                android:endY="79"
+                android:type="linear">
+                <item android:offset="0" android:color="#FFFB365B" />
+                <item android:offset="0.6" android:color="#FFE11D48" />
+                <item android:offset="1" android:color="#FF7C3AED" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <!-- Crisp Play + Download Arrow Emblem -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M51,39 L57,39 C58.1,39 59,39.9 59,41 L59,51 L64.5,51 C66.1,51 67,52.8 66,54.1 L55.5,65.2 C54.7,66.1 53.3,66.1 52.5,65.2 L42,54.1 C41,52.8 41.9,51 43.5,51 L49,51 L49,41 C49,39.9 49.9,39 51,39 Z" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M41,68.5 L67,68.5 C68.1,68.5 69,69.4 69,70.5 C69,71.6 68.1,72.5 67,72.5 L41,72.5 C39.9,72.5 39,71.6 39,70.5 C39,69.4 39.9,68.5 41,68.5 Z" />
+</vector>
