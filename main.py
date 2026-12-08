@@ -34,6 +34,7 @@ app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 class InfoRequest(BaseModel):
     url: str
     cookies_text: str = ""
+    mode: str = "auto"
 
 
 class CookiesValidateRequest(BaseModel):
@@ -129,7 +130,7 @@ async def get_video_info(req: InfoRequest):
 
     loop = asyncio.get_event_loop()
     try:
-        info = await loop.run_in_executor(None, downloader.extract_video_info, url, req.cookies_text)
+        info = await loop.run_in_executor(None, downloader.extract_video_info, url, req.cookies_text, req.mode)
         return {"success": True, "data": info}
     except Exception as e:
         raise HTTPException(status_code=400, detail=_friendly_extract_error(str(e)))

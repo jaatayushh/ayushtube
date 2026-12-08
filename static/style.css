@@ -31,6 +31,14 @@
   box-sizing: border-box;
   margin: 0;
   padding: 0;
+  -webkit-tap-highlight-color: transparent;
+}
+
+button,
+a,
+input,
+select {
+  touch-action: manipulation;
 }
 
 html,
@@ -167,6 +175,53 @@ body {
 .page-subtitle {
   font-size: 0.94rem;
   color: var(--text-muted);
+}
+
+/* Mode Switcher */
+.mode-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+
+.mode-bar,
+.submode-bar {
+  display: inline-flex;
+  gap: 4px;
+  padding: 4px;
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  border: 1px solid var(--border);
+}
+
+.btn-mode,
+.btn-submode {
+  min-height: 34px;
+  padding: 0 13px;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-muted);
+  font-family: inherit;
+  font-size: 0.83rem;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 0.15s, color 0.15s, border-color 0.15s;
+}
+
+.btn-mode.active,
+.btn-submode.active {
+  background: var(--surface-raised);
+  border-color: var(--border-strong);
+  color: #ffffff;
+}
+
+.btn-submode.active {
+  border-color: rgba(225, 29, 72, 0.55);
+  color: #fda4af;
 }
 
 /* Input form */
@@ -1286,16 +1341,165 @@ dialog.history-dialog {
 }
 
 @media (max-width: 720px) {
+  .container {
+    padding: 0 14px;
+  }
+
+  .app-header {
+    padding-top: env(safe-area-inset-top);
+    height: calc(54px + env(safe-area-inset-top));
+  }
+
+  .main-content {
+    padding: 24px 0 44px;
+  }
+
+  .page-title {
+    font-size: 1.45rem;
+  }
+
+  .page-subtitle {
+    font-size: 0.88rem;
+  }
+
+  .mode-controls {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .mode-bar,
+  .submode-bar {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    width: 100%;
+  }
+
+  .btn-mode,
+  .btn-submode {
+    min-height: 40px;
+  }
+
   .url-form {
     flex-direction: column;
+  }
+
+  .input-wrapper {
+    padding: 4px 8px 4px 12px;
+  }
+
+  .url-input,
+  .styled-select {
+    font-size: 1rem;
+  }
+
+  .btn-inline {
+    min-height: 38px;
+  }
+
+  .btn-primary {
+    min-height: 48px;
+    width: 100%;
   }
 
   .preview-card,
   .playlist-header-card {
     grid-template-columns: 1fr;
+    padding: 14px;
+    gap: 14px;
+  }
+
+  .format-container {
+    padding: 14px;
+  }
+
+  .format-tabs {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    width: 100%;
+  }
+
+  .tab-btn {
+    min-height: 40px;
+    padding: 6px 8px;
+    font-size: 0.8rem;
+  }
+
+  .options-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .btn-download-opt {
+    height: 42px;
+  }
+
+  .playlist-controls {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .playlist-item-row {
+    display: grid;
+    grid-template-columns: auto auto 56px 1fr;
+    align-items: center;
+    gap: 10px;
+    padding: 12px 14px;
+  }
+
+  .playlist-item-thumb {
+    width: 56px;
+    height: 40px;
+  }
+
+  .playlist-item-title {
+    white-space: normal;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+  }
+
+  .btn-item-dl {
+    grid-column: 1 / -1;
+    width: 100%;
+    height: 38px;
+  }
+
+  dialog.studio-dialog {
+    width: 100%;
+    max-width: 100%;
+    margin: auto auto 0;
+    border-radius: var(--radius-lg) var(--radius-lg) 0 0;
+  }
+
+  .dialog-surface {
+    border-bottom-left-radius: 0;
+    border-bottom-right-radius: 0;
+    padding-bottom: env(safe-area-inset-bottom);
   }
 
   .metrics-grid {
-    grid-template-columns: 1fr;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 8px;
+  }
+
+  .metric-item {
+    padding: 8px;
+  }
+
+  .metric-value {
+    font-size: 0.74rem;
+  }
+
+  dialog.history-dialog {
+    width: 100vw;
+  }
+
+  .toast-container {
+    left: 14px;
+    right: 14px;
+    bottom: max(14px, env(safe-area-inset-bottom));
+  }
+
+  .toast {
+    max-width: 100%;
   }
 }

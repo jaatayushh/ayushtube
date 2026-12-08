@@ -563,6 +563,58 @@ def _load_cookie_dict_from_file(cookie_file: Optional[str]) -> Dict[str, str]:
         return {}
 
 
+def _ig_http_fetch(target_url: str, referer: str, cookies: Dict[str, str], as_json: bool = True) -> Any:
+    headers = {
+        "User-Agent": (
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+            "(KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36"
+        ),
+        "Accept": "*/*",
+        "X-IG-App-ID": "936619743392459",
+        "X-ASBD-ID": "129477",
+        "X-IG-WWW-Claim": "0",
+        "X-Requested-With": "XMLHttpRequest",
+        "Origin": "https://www.instagram.com",
+        "Referer": referer,
+    }
+    if cookies.get("csrftoken"):
+        headers["X-CSRFToken"] = cookies["csrftoken"]
+
+    try:
+        from curl_cffi import requests as cf_requests
+        resp = cf_requests.get(
+            target_url,
+            headers=headers,
+            cookies=cookies or None,
+            impersonate="chrome",
+            timeout=20,
+        )
+        if resp.status_code >= 400:
+            return None
+        return resp.json() if as_json else resp.text
+    except Exception:
+        import urllib.request
+        req_h = dict(headers)
+        if cookies:
+            req_h["Cookie"] = "; ".join(f"{k}={v}" for k, v in cookies.items())
+        req = urllib.request.Request(target_url, headers=req_h)
+        try:
+            with urllib.request.urlopen(req, timeout=20) as r:
+                raw = r.read().decode("utf-8", errors="replace")
+                return json.loads(raw) if as_json else raw
+        except Exception:
+            return None
+
+
+def _normalize_ig_username(raw_input: str) -> str:
+    val = (raw_input or "").strip()
+    if "instagram.com" in val or "instagr.am" in val:
+        m = re.search(r"(?:instagram\.com|instagr\.am)/(?:stories/)?([^/?#]+)", val)
+        if m:
+            val = m.group(1)
+    return val.lstrip("@").strip("/").split("?")[0].split("/")[0]
+
+
 def _extract_instagram_story_fallback(url: str, cookie_file: Optional[str] = None) -> Optional[Dict[str, Any]]:
     """
     Extracts ALL Instagram Stories & Highlights (both photo slides AND video slides),
@@ -574,42 +626,6 @@ def _extract_instagram_story_fallback(url: str, cookie_file: Optional[str] = Non
 
     username, story_id = match.group(1), match.group(2)
     cookies = _load_cookie_dict_from_file(cookie_file)
-    headers = {
-        "User-Agent": (
-            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
-            "(KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36"
-        ),
-        "Accept": "*/*",
-        "X-IG-App-ID": "936619743392459",
-        "X-ASBD-ID": "129477",
-        "X-Requested-With": "XMLHttpRequest",
-        "Referer": url,
-    }
-    if cookies.get("csrftoken"):
-        headers["X-CSRFToken"] = cookies["csrftoken"]
-
-    def _http_get_json_or_text(target_url: str, as_json: bool = True) -> Any:
-        try:
-            from curl_cffi import requests as cf_requests
-            resp = cf_requests.get(
-                target_url,
-                headers=headers,
-                cookies=cookies or None,
-                impersonate="chrome",
-                timeout=20,
-            )
-            if resp.status_code >= 400:
-                return None
-            return resp.json() if as_json else resp.text
-        except Exception:
-            import urllib.request
-            req_h = dict(headers)
-            if cookies:
-                req_h["Cookie"] = "; ".join(f"{k}={v}" for k, v in cookies.items())
-            req = urllib.request.Request(target_url, headers=req_h)
-            with urllib.request.urlopen(req, timeout=20) as r:
-                raw = r.read().decode("utf-8", errors="replace")
-                return json.loads(raw) if as_json else raw
 
     reel_key = ""
     if username == "highlights":
@@ -617,28 +633,39 @@ def _extract_instagram_story_fallback(url: str, cookie_file: Optional[str] = Non
             raise ValueError("Instagram highlight URL is missing a highlight ID.")
         reel_key = f"highlight:{story_id}"
     else:
-        prof = _http_get_json_or_text(
+        user_id = ""
+        for prof_ep in (
             f"https://www.instagram.com/api/v1/users/web_profile_info/?username={username}",
-            as_json=True,
-        )
-        user_id = (((prof or {}).get("data") or {}).get("user") or {}).get("id")
+            f"https://i.instagram.com/api/v1/users/web_profile_info/?username={username}",
+        ):
+            prof = _ig_http_fetch(prof_ep, referer=f"https://www.instagram.com/{username}/", cookies=cookies, as_json=True)
+            user_id = (((prof or {}).get("data") or {}).get("user") or {}).get("id") or ""
+            if user_id:
+                break
         if not user_id:
-            html_page = _http_get_json_or_text(url, as_json=False) or ""
-            m_uid = re.search(r'"(?:user_id|pk|id)":"?(\d{5,})"?', html_page)
-            if m_uid:
-                user_id = m_uid.group(1)
+            for page_url in (url, f"https://www.instagram.com/{username}/"):
+                html_page = _ig_http_fetch(page_url, referer="https://www.instagram.com/", cookies=cookies, as_json=False) or ""
+                m_uid = re.search(r'"(?:user_id|pk|id)"\s*:\s*"?(\d{5,})"?', html_page) or re.search(r'profilePage_(\d{5,})', html_page)
+                if m_uid:
+                    user_id = m_uid.group(1)
+                    break
         if not user_id:
-            raise ValueError(f"Could not resolve Instagram account @{username} (valid Instagram cookies required for Stories).")
+            raise ValueError(f"Could not resolve Instagram account @{username}. Instagram Stories require active logged-in Instagram cookies on the server.")
         reel_key = str(user_id)
 
-    reels_data = _http_get_json_or_text(
+    reel_obj: Dict[str, Any] = {}
+    for reel_ep in (
+        f"https://www.instagram.com/api/v1/feed/reels_media/?reel_ids={reel_key}",
         f"https://i.instagram.com/api/v1/feed/reels_media/?reel_ids={reel_key}",
-        as_json=True,
-    )
-    reel_obj = ((reels_data or {}).get("reels") or {}).get(reel_key) or {}
+    ):
+        reels_data = _ig_http_fetch(reel_ep, referer=url, cookies=cookies, as_json=True)
+        reel_obj = ((reels_data or {}).get("reels") or {}).get(reel_key) or {}
+        if reel_obj.get("items"):
+            break
+
     raw_items = reel_obj.get("items") or []
     if not raw_items:
-        raise ValueError("No active Instagram stories found or valid logged-in Instagram cookies are required.")
+        raise ValueError(f"No active Instagram stories found for @{username} (or active logged-in Instagram cookies are required).")
 
     user_meta = reel_obj.get("user") or {}
     author = user_meta.get("full_name") or user_meta.get("username") or username
@@ -771,6 +798,119 @@ def _extract_instagram_story_fallback(url: str, cookie_file: Optional[str] = Non
         "webpage_url": url,
         "entries": parsed_entries,
     }
+
+
+def _extract_instagram_user_posts(username: str, cookie_file: Optional[str] = None, limit: int = 24) -> Dict[str, Any]:
+    """
+    Fetches recent posts/reels/carousels for an Instagram @username using profile API endpoints
+    and normalizes every photo and video slide into an extractable collection.
+    """
+    clean_user = _normalize_ig_username(username)
+    if not clean_user:
+        raise ValueError("Please enter a valid Instagram username.")
+
+    cookies = _load_cookie_dict_from_file(cookie_file)
+    profile_url = f"https://www.instagram.com/{clean_user}/"
+    entries: List[Dict[str, Any]] = []
+    author = f"@{clean_user}"
+    profile_pic = ""
+
+    # Path 1: feed/user/{username}/username (returns full mobile REST post items incl. carousel_media)
+    for feed_ep in (
+        f"https://www.instagram.com/api/v1/feed/user/{clean_user}/username/?count={limit}",
+        f"https://i.instagram.com/api/v1/feed/user/{clean_user}/username/?count={limit}",
+    ):
+        feed_data = _ig_http_fetch(feed_ep, referer=profile_url, cookies=cookies, as_json=True)
+        raw_items = (feed_data or {}).get("items") or []
+        if not raw_items:
+            continue
+        user_obj = (feed_data or {}).get("user") or {}
+        author = user_obj.get("full_name") or user_obj.get("username") or author
+        profile_pic = user_obj.get("profile_pic_url") or profile_pic
+        for item in raw_items[:limit]:
+            code = item.get("code") or ""
+            caption = ((item.get("caption") or {}).get("text") or "").strip().splitlines()[0][:80] if isinstance(item.get("caption"), dict) else ""
+            post_url = f"https://www.instagram.com/p/{code}/" if code else profile_url
+            sub_items = item.get("carousel_media") or [item]
+            for s_idx, sub in enumerate(sub_items):
+                pk = str(sub.get("pk") or sub.get("id") or f"{code}_{s_idx + 1}")
+                vids = sub.get("video_versions") or []
+                imgs = (sub.get("image_versions2") or {}).get("candidates") or []
+                thumb = max(imgs, key=lambda c: (c.get("width") or 0) * (c.get("height") or 0)).get("url", "") if imgs else ""
+                if vids:
+                    direct = max(vids, key=lambda v: (v.get("width") or 0) * (v.get("height") or 0)).get("url", "")
+                    mtype = "video"
+                    dur = float(sub.get("video_duration") or item.get("video_duration") or 0)
+                else:
+                    direct = thumb
+                    mtype = "image"
+                    dur = 0
+                if not direct:
+                    continue
+                entries.append({
+                    "id": pk,
+                    "title": caption or f"Post {code or len(entries) + 1}",
+                    "duration": dur,
+                    "webpage_url": post_url,
+                    "thumbnail": thumb,
+                    "direct_media_url": direct,
+                    "media_type": mtype,
+                })
+        if entries:
+            break
+
+    # Path 2: users/web_profile_info GraphQL edge fallback
+    if not entries:
+        for prof_ep in (
+            f"https://www.instagram.com/api/v1/users/web_profile_info/?username={clean_user}",
+            f"https://i.instagram.com/api/v1/users/web_profile_info/?username={clean_user}",
+        ):
+            prof = _ig_http_fetch(prof_ep, referer=profile_url, cookies=cookies, as_json=True)
+            user_obj = ((prof or {}).get("data") or {}).get("user") or {}
+            edges = ((user_obj.get("edge_owner_to_timeline_media") or {}).get("edges") or [])
+            if not edges:
+                continue
+            author = user_obj.get("full_name") or user_obj.get("username") or author
+            profile_pic = user_obj.get("profile_pic_url_hd") or user_obj.get("profile_pic_url") or profile_pic
+            for edge in edges[:limit]:
+                node = edge.get("node") or {}
+                code = node.get("shortcode") or ""
+                post_url = f"https://www.instagram.com/p/{code}/" if code else profile_url
+                cap_edges = ((node.get("edge_media_to_caption") or {}).get("edges") or [])
+                caption = ((cap_edges[0].get("node") or {}).get("text") or "").strip().splitlines()[0][:80] if cap_edges else ""
+                children = ((node.get("edge_sidecar_to_children") or {}).get("edges") or [])
+                sub_nodes = [c.get("node") or {} for c in children] if children else [node]
+                for s_idx, sub in enumerate(sub_nodes):
+                    is_vid = bool(sub.get("is_video"))
+                    direct = sub.get("video_url") if is_vid else sub.get("display_url")
+                    thumb = sub.get("display_url") or sub.get("thumbnail_src") or direct or ""
+                    if not direct:
+                        continue
+                    entries.append({
+                        "id": str(sub.get("id") or f"{code}_{s_idx + 1}"),
+                        "title": caption or f"Post {code or len(entries) + 1}",
+                        "duration": 0,
+                        "webpage_url": post_url,
+                        "thumbnail": thumb,
+                        "direct_media_url": direct,
+                        "media_type": "video" if is_vid else "image",
+                    })
+            if entries:
+                break
+
+    if not entries:
+        raise ValueError(
+            f"Could not load posts for @{clean_user}. Make sure the account is public or active logged-in Instagram cookies are configured on the server."
+        )
+
+    return _build_playlist_payload({
+        "id": clean_user,
+        "title": f"Posts by @{clean_user}",
+        "uploader": author,
+        "thumbnail": profile_pic or entries[0]["thumbnail"],
+        "webpage_url": profile_url,
+        "entries": entries,
+    }, profile_url)
 
 
 def _extract_with_fallbacks(url: str, base_opts: Dict[str, Any], download: bool = False, cookie_file: Optional[str] = None) -> Dict[str, Any]:
@@ -966,18 +1106,45 @@ def extract_playlist_info(url: str, cookies_text: str = "") -> Dict[str, Any]:
         _remove_temp_cookie_file(cookie_file)
 
 
-def extract_video_info(url: str, cookies_text: str = "") -> Dict[str, Any]:
-    if is_playlist_url(url):
-        return extract_playlist_info(url, cookies_text=cookies_text)
+def extract_video_info(url: str, cookies_text: str = "", mode: str = "auto") -> Dict[str, Any]:
+    clean_url = (url or "").strip()
+    clean_mode = (mode or "auto").strip().lower()
+
+    if clean_mode == "ig_stories":
+        uname = _normalize_ig_username(clean_url)
+        if not uname:
+            raise ValueError("Please enter an Instagram username.")
+        cookie_file = _create_temp_cookie_file(cookies_text)
+        try:
+            story_url = f"https://www.instagram.com/stories/{uname}/"
+            story_res = _extract_instagram_story_fallback(story_url, cookie_file=cookie_file)
+            if not story_res:
+                raise ValueError(f"No active stories found for @{uname}.")
+            if story_res.get("_ayushtube_resolved_payload"):
+                return story_res["_ayushtube_resolved_payload"]
+            return _build_playlist_payload(story_res, story_url)
+        finally:
+            _remove_temp_cookie_file(cookie_file)
+
+    if clean_mode == "ig_posts" or (clean_url.startswith("@") and "://" not in clean_url):
+        uname = _normalize_ig_username(clean_url)
+        cookie_file = _create_temp_cookie_file(cookies_text)
+        try:
+            return _extract_instagram_user_posts(uname, cookie_file=cookie_file)
+        finally:
+            _remove_temp_cookie_file(cookie_file)
+
+    if is_playlist_url(clean_url):
+        return extract_playlist_info(clean_url, cookies_text=cookies_text)
 
     cookie_file = _create_temp_cookie_file(cookies_text)
     try:
-        ydl_opts = _build_base_ydl_opts(url, cookie_file=cookie_file)
+        ydl_opts = _build_base_ydl_opts(clean_url, cookie_file=cookie_file)
         ydl_opts.update({
             "extract_flat": False,
             "skip_download": True,
         })
-        info = _extract_with_fallbacks(url, ydl_opts, download=False, cookie_file=cookie_file)
+        info = _extract_with_fallbacks(clean_url, ydl_opts, download=False, cookie_file=cookie_file)
 
         if info.get("_ayushtube_resolved_payload"):
             return info["_ayushtube_resolved_payload"]

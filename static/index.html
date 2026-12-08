@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
   <meta name="theme-color" content="#000000">
   <title>AyushTube — Media Downloader</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -44,6 +44,18 @@
         <div class="search-intro">
           <h1 class="page-title">Download video &amp; audio</h1>
           <p class="page-subtitle">YouTube, Instagram Reels, Posts &amp; Stories, TikTok, X, Reddit, SoundCloud, and more.</p>
+        </div>
+
+        <div class="mode-controls">
+          <div class="mode-bar" role="group" aria-label="Search mode">
+            <button type="button" id="modeLinkBtn" class="btn-mode active" data-mode="url">By Link</button>
+            <button type="button" id="modeProfileBtn" class="btn-mode" data-mode="profile">Instagram Profile</button>
+          </div>
+
+          <div id="igSubmodeBar" class="submode-bar hidden" role="group" aria-label="Instagram profile content type">
+            <button type="button" class="btn-submode active" data-ig-mode="ig_posts">Posts</button>
+            <button type="button" class="btn-submode" data-ig-mode="ig_stories">Stories</button>
+          </div>
         </div>
 
         <form id="urlForm" class="url-form">

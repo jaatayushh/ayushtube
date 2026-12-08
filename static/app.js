@@ -2,6 +2,9 @@
 document.addEventListener("DOMContentLoaded", () => {
   const urlForm = document.getElementById("urlForm");
   const urlInput = document.getElementById("urlInput");
+  const modeLinkBtn = document.getElementById("modeLinkBtn");
+  const modeProfileBtn = document.getElementById("modeProfileBtn");
+  const igSubmodeBar = document.getElementById("igSubmodeBar");
   const pasteBtn = document.getElementById("pasteBtn");
   const clearBtn = document.getElementById("clearBtn");
   const fetchBtn = document.getElementById("fetchBtn");
@@ -65,6 +68,36 @@ document.addEventListener("DOMContentLoaded", () => {
 
   let currentMediaData = null;
   let activeEventSource = null;
+  let activeInputMode = "url"; // "url" | "profile"
+  let activeIgProfileMode = "ig_posts"; // "ig_posts" | "ig_stories"
+
+  function setInputMode(mode) {
+    activeInputMode = mode === "profile" ? "profile" : "url";
+    const isProfile = activeInputMode === "profile";
+    modeLinkBtn.classList.toggle("active", !isProfile);
+    modeProfileBtn.classList.toggle("active", isProfile);
+    igSubmodeBar.classList.toggle("hidden", !isProfile);
+    urlInput.type = isProfile ? "text" : "url";
+    urlInput.placeholder = isProfile
+      ? "Enter Instagram @username..."
+      : "Paste media URL...";
+    urlInput.focus();
+  }
+
+  modeLinkBtn.addEventListener("click", () => setInputMode("url"));
+  modeProfileBtn.addEventListener("click", () => setInputMode("profile"));
+
+  document.querySelectorAll(".btn-submode").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      document.querySelectorAll(".btn-submode").forEach((b) => b.classList.remove("active"));
+      btn.classList.add("active");
+      activeIgProfileMode = btn.getAttribute("data-ig-mode") || "ig_posts";
+      const currentVal = urlInput.value.trim();
+      if (currentVal) {
+        fetchMediaMetadata(currentVal);
+      }
+    });
+  });
 
   function escapeHtml(value) {
     return String(value ?? "").replace(/[&<>"']/g, (ch) => ({
@@ -168,7 +201,14 @@ document.addEventListener("DOMContentLoaded", () => {
     resultSection.classList.add("hidden");
     playlistSection.classList.add("hidden");
 
-    loadingTitle.textContent = url.includes("list=") ? "Fetching collection" : "Fetching media info";
+    const requestMode = activeInputMode === "profile" ? activeIgProfileMode : "auto";
+    loadingTitle.textContent = requestMode === "ig_stories"
+      ? "Fetching Instagram Stories"
+      : requestMode === "ig_posts"
+        ? "Fetching Instagram Posts"
+        : url.includes("list=")
+          ? "Fetching collection"
+          : "Fetching media info";
     loadingSubtitle.textContent = "Inspecting available formats and streams...";
     loadingState.classList.remove("hidden");
     fetchBtn.disabled = true;
@@ -177,7 +217,7 @@ document.addEventListener("DOMContentLoaded", () => {
       const res = await fetch("/api/info", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ url }),
+        body: JSON.stringify({ url, mode: requestMode }),
       });
       const json = await res.json();
       if (!res.ok || !json.success) {
