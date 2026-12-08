@@ -65,13 +65,13 @@ class PlaylistDownloadRequest(BaseModel):
 def _friendly_extract_error(error_str: str) -> str:
     lower = error_str.lower()
     if "private video" in lower:
-        return "This video is private and cannot be accessed without authorized cookies."
+        return "This media is private or restricted by the source platform."
     if "sign in to confirm your age" in lower or "age-restricted" in lower:
-        return "Age-restricted content: open Cookies Vault and add your YouTube cookies to download."
+        return "Age-restricted content could not be unlocked with the current server session."
     if "confirm you\u2019re not a bot" in lower or "confirm you're not a bot" in lower or "sign in to confirm" in lower:
-        return "YouTube requested bot verification on this server IP. Open Cookies Vault, paste your YouTube cookies, or use the AyushTube Android app."
+        return "YouTube temporarily rate-limited or blocked this server request. Refresh server cookies or retry shortly."
     if "instagram" in lower and ("login" in lower or "cookie" in lower or "rate-limit" in lower or "empty" in lower or "restricted" in lower):
-        return "Instagram requires your logged-in cookies for this post/reel. Open Cookies Vault and paste your Instagram cookies."
+        return "Instagram denied access or expired the active session cookies for this link."
     if "video unavailable" in lower or "not available" in lower:
         return "Media is unavailable or removed."
     return f"Unable to extract media: {error_str[:200]}"
@@ -94,8 +94,6 @@ async def get_capabilities():
         "app": "AyushTube",
         "version": "3.0.0",
         "developer": "Ayush (@jaatayushh)",
-        "repo_url": "https://github.com/jaatayushh/ayushtube",
-        "android_release_url": "https://github.com/jaatayushh/ayushtube/releases/latest",
         **caps,
     }
 

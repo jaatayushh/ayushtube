@@ -3,184 +3,143 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>AyushTube • Universal Media Studio &amp; Android Downloader</title>
+  <meta name="theme-color" content="#000000">
+  <title>AyushTube — Media Downloader</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="/static/style.css">
-  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 108 108'><rect width='108' height='108' rx='26' fill='%230d0e17'/><rect x='22' y='24' width='64' height='60' rx='16' fill='%23e11d48'/><path fill='%23fff' d='M49 36h10c1.6 0 3 1.4 3 3v12h7c2.2 0 3.4 2.5 2 4.2L56.2 71.5c-1.1 1.2-3.3 1.2-4.4 0L37 55.2c-1.4-1.7-.2-4.2 2-4.2h7V39c0-1.6 1.4-3 3-3zm-11 40h32c1.6 0 3 1.3 3 3s-1.4 3-3 3H38c-1.6 0-3-1.3-3-3s1.4-3 3-3z'/></svg>">
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 108 108'><rect width='108' height='108' rx='24' fill='%23000000'/><rect x='22' y='24' width='64' height='60' rx='16' fill='%23e11d48'/><path fill='%23ffffff' d='M49 36h10c1.6 0 3 1.4 3 3v12h7c2.2 0 3.4 2.5 2 4.2L56.2 71.5c-1.1 1.2-3.3 1.2-4.4 0L37 55.2c-1.4-1.7-.2-4.2 2-4.2h7V39c0-1.6 1.4-3 3-3zm-11 40h32c1.6 0 3 1.3 3 3s-1.4 3-3 3H38c-1.6 0-3-1.3-3-3s1.4-3 3-3z'/></svg>">
 </head>
 <body>
-  <div class="bg-glow bg-glow-1" aria-hidden="true"></div>
-  <div class="bg-glow bg-glow-2" aria-hidden="true"></div>
-  <div class="bg-glow bg-glow-3" aria-hidden="true"></div>
-
   <header class="app-header">
     <div class="container header-content">
       <a href="/" class="brand">
-        <div class="brand-icon" aria-hidden="true">
-          <svg viewBox="0 0 24 24" width="22" height="22" fill="currentColor">
-            <path d="M10.5 3h3c.8 0 1.5.7 1.5 1.5V10h3.2c.9 0 1.4 1.1.7 1.8l-6.2 6.4c-.4.4-1 .4-1.4 0l-6.2-6.4C4.4 11.1 4.9 10 5.8 10H9V4.5C9 3.7 9.7 3 10.5 3zM5 19.5h14c.8 0 1.5.7 1.5 1.5s-.7 1.5-1.5 1.5H5c-.8 0-1.5-.7-1.5-1.5s.7-1.5 1.5-1.5z"/>
+        <span class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 3v12"></path>
+            <path d="m7 10 5 5 5-5"></path>
+            <path d="M5 20h14"></path>
           </svg>
-        </div>
-        <span class="brand-name">Ayush<span class="gradient-text">Tube</span></span>
-        <span class="version-tag">v3.0 STUDIO</span>
+        </span>
+        <span class="brand-name">AyushTube</span>
       </a>
 
       <nav class="header-actions" aria-label="Primary actions">
-        <button type="button" id="cookiesToggleBtn" class="header-btn" title="Manage browser cookies for YouTube &amp; Instagram">
-          <span id="cookiesStatusDot" class="status-dot off" aria-hidden="true"></span>
-          <span>Cookies</span>
-          <span id="cookiesBadge" class="pill-badge">Off</span>
-        </button>
-
         <button type="button" id="historyToggleBtn" class="header-btn" title="Recent downloads">
-          <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
-            <circle cx="12" cy="12" r="10"></circle>
-            <polyline points="12 6 12 12 16 14"></polyline>
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="9"></circle>
+            <polyline points="12 7 12 12 15.5 14"></polyline>
           </svg>
           <span>History</span>
-          <span id="historyBadge" class="pill-badge">0</span>
+          <span id="historyBadge" class="count-badge">0</span>
         </button>
-
-        <a href="https://github.com/jaatayushh/ayushtube/releases/latest" target="_blank" rel="noopener noreferrer" class="header-apk-btn">
-          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
-            <rect x="6" y="2" width="12" height="20" rx="2.5"></rect>
-            <line x1="10" y1="18" x2="14" y2="18"></line>
-          </svg>
-          <span>Android APK</span>
-        </a>
       </nav>
     </div>
   </header>
 
   <main class="main-content">
     <div class="container">
-      <section class="hero-section">
-        <div class="badge-pill">
-          <span class="dot-live" aria-hidden="true"></span>
-          <span>YouTube • Instagram Reels &amp; Carousels • TikTok • X • Reddit • 1000+ Sites</span>
+      <section class="search-section">
+        <div class="search-intro">
+          <h1 class="page-title">Download video &amp; audio</h1>
+          <p class="page-subtitle">YouTube, Instagram Reels and Posts, TikTok, X, Reddit, SoundCloud, and more.</p>
         </div>
 
-        <h1 class="hero-title">
-          Download Anything in <br><span class="gradient-text hero-highlight">Studio Quality</span>
-        </h1>
-        <p class="hero-subtitle">
-          Zero ads, zero limits. Powered by updated <code>yt-dlp</code>, <code>curl_cffi</code> browser impersonation, and your personal Cookies Vault — crafted by <strong>Ayush (@jaatayushh)</strong>.
-        </p>
-
-        <div class="input-card">
-          <form id="urlForm" class="url-form">
-            <div class="input-wrapper">
-              <div class="input-icon" aria-hidden="true">
-                <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2">
-                  <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"></path>
-                  <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"></path>
-                </svg>
-              </div>
-              <input
-                type="url"
-                id="urlInput"
-                class="url-input"
-                aria-label="Media URL"
-                placeholder="Paste YouTube, Instagram Reel/Post, TikTok, X, Reddit, or SoundCloud link..."
-                autocomplete="off"
-                spellcheck="false"
-                required
-              />
-              <button type="button" id="pasteBtn" class="btn-paste" title="Paste link from clipboard">
-                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
-                  <rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect>
-                  <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
-                </svg>
-                <span>Paste</span>
-              </button>
-              <button type="button" id="clearBtn" class="btn-clear hidden" aria-label="Clear URL">✕</button>
-            </div>
-
-            <button type="submit" id="fetchBtn" class="btn-primary">
-              <span class="btn-text">Extract Media</span>
-              <svg class="btn-icon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
-                <line x1="5" y1="12" x2="19" y2="12"></line>
-                <polyline points="12 5 19 12 12 19"></polyline>
+        <form id="urlForm" class="url-form">
+          <div class="input-wrapper">
+            <span class="input-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"></path>
+                <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"></path>
+              </svg>
+            </span>
+            <input
+              type="url"
+              id="urlInput"
+              class="url-input"
+              aria-label="Media URL"
+              placeholder="Paste media URL..."
+              autocomplete="off"
+              spellcheck="false"
+              required
+            />
+            <button type="button" id="pasteBtn" class="btn-inline" title="Paste link from clipboard">
+              <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect>
+                <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
+              </svg>
+              <span>Paste</span>
+            </button>
+            <button type="button" id="clearBtn" class="btn-icon-subtle hidden" aria-label="Clear URL">
+              <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <line x1="18" y1="6" x2="6" y2="18"></line>
+                <line x1="6" y1="6" x2="18" y2="18"></line>
               </svg>
             </button>
-          </form>
-
-          <div class="input-meta-row">
-            <div class="quick-examples">
-              <span class="examples-label">Quick tests:</span>
-              <button type="button" class="sample-chip" data-url="https://www.youtube.com/watch?v=jNQXAC9IVRw">YouTube Video</button>
-              <button type="button" class="sample-chip" data-url="https://www.youtube.com/playlist?list=PLRBp0Fe2GpgnZOm5rCopMAOYhZCPoUyO5">YT Playlist</button>
-              <button type="button" id="inlineCookiesBtn" class="sample-chip chip-cookies">Configure Cookies</button>
-            </div>
-            <span id="runtimeCapabilityNote" class="capability-note">Checking extractor engines...</span>
           </div>
-        </div>
+
+          <button type="submit" id="fetchBtn" class="btn-primary">
+            <span class="btn-text">Fetch</span>
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <line x1="5" y1="12" x2="19" y2="12"></line>
+              <polyline points="12 5 19 12 12 19"></polyline>
+            </svg>
+          </button>
+        </form>
       </section>
 
       <div id="loadingState" class="loading-state hidden" role="status" aria-live="polite">
         <div class="spinner-ring" aria-hidden="true"></div>
         <div class="loading-text">
-          <h3 id="loadingTitle">Analyzing Media Manifest</h3>
-          <p id="loadingSubtitle">Inspecting video/audio streams, codecs, and best available resolutions...</p>
+          <h2 id="loadingTitle">Fetching media info</h2>
+          <p id="loadingSubtitle">Inspecting available formats and streams...</p>
         </div>
       </div>
 
       <div id="errorState" class="error-card hidden" role="alert">
-        <div class="error-icon" aria-hidden="true">⚠️</div>
+        <div class="error-icon" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="10"></circle>
+            <line x1="12" y1="8" x2="12" y2="12"></line>
+            <line x1="12" y1="16" x2="12.01" y2="16"></line>
+          </svg>
+        </div>
         <div class="error-details">
-          <h4 id="errorTitle">Extraction Failed</h4>
-          <p id="errorMessage">Please check the link and try again.</p>
+          <h3 id="errorTitle">Request failed</h3>
+          <p id="errorMessage">Check the URL and try again.</p>
         </div>
-        <div class="error-actions">
-          <button type="button" id="errorOpenCookiesBtn" class="btn-sm btn-sm-accent">Add Cookies</button>
-          <button type="button" id="dismissErrorBtn" class="btn-sm">Dismiss</button>
-        </div>
+        <button type="button" id="dismissErrorBtn" class="btn-sm">Dismiss</button>
       </div>
 
-      <section id="resultSection" class="result-section hidden" aria-label="Extracted video details">
+      <section id="resultSection" class="result-section hidden" aria-label="Extracted media details">
         <div class="preview-card">
           <div class="thumbnail-wrapper">
-            <img id="videoThumb" src="" alt="Media thumbnail preview" class="video-thumbnail" />
+            <img id="videoThumb" src="" alt="Media thumbnail" class="video-thumbnail" />
             <span id="videoDuration" class="duration-badge">00:00</span>
             <span id="platformBadge" class="platform-pill">MEDIA</span>
-            <a id="externalMediaLink" href="#" target="_blank" rel="noopener noreferrer" class="source-pill-link">
-              <span>Open Source</span>
-            </a>
           </div>
 
           <div class="meta-details">
-            <h2 id="videoTitle" class="video-title">Title</h2>
+            <div class="meta-top-row">
+              <h2 id="videoTitle" class="video-title">Title</h2>
+              <a id="externalMediaLink" href="#" target="_blank" rel="noopener noreferrer" class="source-link">Open link</a>
+            </div>
 
             <div class="channel-row">
-              <div class="channel-info">
-                <span class="channel-avatar-icon" aria-hidden="true">👤</span>
-                <span id="videoAuthor" class="channel-name">Creator</span>
-              </div>
-              <div class="meta-stats">
-                <span class="stat-pill"><span aria-hidden="true">👁️</span> <span id="videoViews">0</span> views</span>
-              </div>
+              <span id="videoAuthor" class="channel-name">Creator</span>
+              <span class="meta-sep" aria-hidden="true">/</span>
+              <span class="meta-stat"><span id="videoViews">0</span> views</span>
             </div>
 
             <p id="videoDesc" class="video-description"></p>
-
-            <div class="meta-badges">
-              <span class="badge-feature">⚡ FFmpeg Muxed MP4</span>
-              <span class="badge-feature">🎧 320k MP3 / FLAC / M4A</span>
-              <span class="badge-feature">🍪 Cookies Supported</span>
-            </div>
           </div>
         </div>
 
         <div class="format-container">
           <div class="format-tabs" role="tablist">
-            <button type="button" class="tab-btn active" data-tab="video" role="tab" aria-selected="true">
-              <span>Video (MP4 + Audio)</span>
-            </button>
-            <button type="button" class="tab-btn" data-tab="audio" role="tab" aria-selected="false">
-              <span>Audio (MP3 / FLAC / M4A / WAV)</span>
-            </button>
+            <button type="button" class="tab-btn active" data-tab="video" role="tab" aria-selected="true">Video (MP4)</button>
+            <button type="button" class="tab-btn" data-tab="audio" role="tab" aria-selected="false">Audio (MP3 / FLAC / M4A / WAV)</button>
           </div>
 
           <div id="tabVideo" class="tab-panel active" role="tabpanel">
@@ -193,33 +152,33 @@
         </div>
       </section>
 
-      <section id="playlistSection" class="playlist-section hidden" aria-label="Playlist or carousel details">
+      <section id="playlistSection" class="playlist-section hidden" aria-label="Collection details">
         <div class="playlist-header-card">
           <div class="playlist-header-thumb">
-            <img id="playlistThumb" src="" alt="Playlist or carousel cover" />
+            <img id="playlistThumb" src="" alt="Collection cover" />
             <div class="playlist-count-pill">
               <span id="playlistItemCount">0</span> ITEMS
             </div>
           </div>
           <div class="playlist-header-meta">
-            <div id="playlistPlatformLabel" class="badge-feature">📁 Collection Detected</div>
-            <h2 id="playlistTitle" class="playlist-title">Playlist Title</h2>
-            <p id="playlistUploader" class="playlist-author">By Creator</p>
+            <span id="playlistPlatformLabel" class="collection-tag">Collection</span>
+            <h2 id="playlistTitle" class="playlist-title">Collection Title</h2>
+            <p id="playlistUploader" class="playlist-author">Creator</p>
 
             <div class="playlist-controls">
               <div class="format-select-group">
-                <label for="playlistFormatSelect">Download Format:</label>
+                <label for="playlistFormatSelect">Format</label>
                 <select id="playlistFormatSelect" class="styled-select">
-                  <option value="video_best|video">🎬 Best Quality Video (MP4)</option>
-                  <option value="video_1080|video">🎬 MP4 Video (1080p Full HD)</option>
-                  <option value="video_720|video">🎬 MP4 Video (720p HD)</option>
-                  <option value="audio_mp3_320|audio">🎵 MP3 Audio (320 kbps Studio)</option>
-                  <option value="audio_mp3_192|audio">🎵 MP3 Audio (192 kbps)</option>
+                  <option value="video_best|video">Best Quality Video (MP4)</option>
+                  <option value="video_1080|video">1080p MP4</option>
+                  <option value="video_720|video">720p MP4</option>
+                  <option value="audio_mp3_320|audio">MP3 (320 kbps)</option>
+                  <option value="audio_mp3_192|audio">MP3 (192 kbps)</option>
                 </select>
               </div>
 
               <button type="button" id="downloadPlaylistBtn" class="btn-primary">
-                <span id="batchDownloadBtnText">Download Selected as ZIP</span>
+                <span id="batchDownloadBtnText">Download Selected (ZIP)</span>
               </button>
             </div>
           </div>
@@ -229,71 +188,29 @@
           <div class="playlist-toolbar">
             <label for="selectAllCheckbox" class="select-all-box">
               <input type="checkbox" id="selectAllCheckbox" class="visually-fallback-checkbox" checked />
-              <span>Select All (<span id="selectedCount">0</span> items selected)</span>
+              <span>Select all (<span id="selectedCount">0</span> selected)</span>
             </label>
           </div>
           <div id="playlistItemsList" class="playlist-items-list"></div>
         </div>
       </section>
-
-      <!-- Android App Banner -->
-      <section class="android-banner">
-        <div class="android-banner-copy">
-          <span class="android-pill">NEW • ANDROID APP v3.0.0</span>
-          <h2>Download Directly on Android — No Cloud IP Blocks</h2>
-          <p>
-            Get <strong>AyushTube for Android</strong> (open-source, built on <code>Seal</code> + <code>yt-dlp</code> + <code>aria2c</code> + built-in WebView cookies sign-in) by <strong>Ayush (@jaatayushh)</strong>. Runs directly on your phone's connection for rock-solid YouTube 4K &amp; Instagram downloads.
-          </p>
-        </div>
-        <div class="android-banner-actions">
-          <a href="https://github.com/jaatayushh/ayushtube/releases/latest" target="_blank" rel="noopener noreferrer" class="btn-primary">
-            <span>Download Android APK</span>
-          </a>
-          <a href="https://github.com/jaatayushh/ayushtube" target="_blank" rel="noopener noreferrer" class="btn-secondary-link">
-            <span>View Source (GPL-3.0)</span>
-          </a>
-        </div>
-      </section>
-
-      <section class="features-section">
-        <h3 class="section-heading">Built for Universal Media Extraction</h3>
-        <div class="features-grid">
-          <div class="feature-card">
-            <div class="feature-icon glow-crimson">🍪</div>
-            <h4>Personal Cookies Vault</h4>
-            <p>Paste Netscape <code>cookies.txt</code> or Cookie-Editor JSON for YouTube &amp; Instagram. Stored only in your browser.</p>
-          </div>
-          <div class="feature-card">
-            <div class="feature-icon glow-violet">🎬</div>
-            <h4>Portrait &amp; 4K 60fps</h4>
-            <p>Properly detects both 16:9 landscape 4K videos and vertical 1080×1920 Reels/Shorts with FFmpeg muxing.</p>
-          </div>
-          <div class="feature-card">
-            <div class="feature-icon glow-cyan">🖼️</div>
-            <h4>Carousels &amp; Playlists</h4>
-            <p>Extracts multi-item Instagram carousels, TikTok albums, and full YouTube playlists into a clean ZIP archive.</p>
-          </div>
-          <div class="feature-card">
-            <div class="feature-icon glow-amber">🎧</div>
-            <h4>320k MP3 / FLAC / M4A</h4>
-            <p>Studio audio extraction with automatic cover art &amp; ID3 metadata embedding across every supported site.</p>
-          </div>
-        </div>
-      </section>
     </div>
   </main>
 
-  <!-- Native Download Progress Modal Dialog -->
   <dialog id="downloadModal" class="studio-dialog" closedby="any" aria-labelledby="modalTitle">
     <div class="dialog-surface">
       <div class="modal-header">
-        <div class="modal-icon-badge" aria-hidden="true">⬇</div>
         <div class="modal-title-group">
-          <h1 id="modalTitle" class="dialog-heading">Preparing Download...</h1>
+          <h1 id="modalTitle" class="dialog-heading">Preparing download</h1>
           <span id="modalQualityTag" class="quality-pill">1080p MP4</span>
         </div>
         <form method="dialog">
-          <button type="submit" value="close" class="btn-icon-close" aria-label="Close download modal">✕</button>
+          <button type="submit" value="close" class="btn-icon-close" aria-label="Close download modal">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <line x1="18" y1="6" x2="6" y2="18"></line>
+              <line x1="6" y1="6" x2="18" y2="18"></line>
+            </svg>
+          </button>
         </form>
       </div>
 
@@ -321,13 +238,11 @@
         </div>
 
         <div id="modalStatusMsg" class="modal-subtext" role="status" aria-live="polite">
-          Connecting to media servers and extracting streams...
+          Connecting to media servers...
         </div>
 
         <div class="modal-actions">
-          <a id="directSaveBtn" href="#" class="btn-primary w-full hidden">
-            <span>Save File to Device</span>
-          </a>
+          <a id="directSaveBtn" href="#" class="btn-primary w-full hidden">Save File</a>
           <form method="dialog" class="w-full">
             <button type="submit" value="close" id="closeModalBtn" class="btn-secondary w-full" autofocus>Close</button>
           </form>
@@ -336,64 +251,23 @@
     </div>
   </dialog>
 
-  <!-- Native Cookies Vault Dialog -->
-  <dialog id="cookiesModal" class="studio-dialog dialog-wide" closedby="any" aria-labelledby="cookiesModalTitle">
-    <div class="dialog-surface">
-      <div class="modal-header">
-        <div class="modal-icon-badge" aria-hidden="true">🍪</div>
-        <div class="modal-title-group">
-          <h1 id="cookiesModalTitle" class="dialog-heading">Cookies Vault (YouTube &amp; Instagram)</h1>
-          <span class="quality-pill">Stored locally in your browser</span>
-        </div>
-        <form method="dialog">
-          <button type="submit" value="close" class="btn-icon-close" aria-label="Close cookies dialog">✕</button>
-        </form>
-      </div>
-
-      <div class="modal-body">
-        <p class="cookies-help-text">
-          YouTube anti-bot checks and Instagram private/reel endpoints often require logged-in cookies on cloud servers. Export cookies from your browser (<strong>Netscape cookies.txt</strong> or <strong>Cookie-Editor JSON</strong>) and paste or upload below.
-        </p>
-
-        <div class="cookies-upload-row">
-          <label for="cookiesFileInput" class="btn-sm btn-file-upload">
-            <span>Upload cookies.txt / .json</span>
-            <input type="file" id="cookiesFileInput" accept=".txt,.json,text/plain,application/json" hidden />
-          </label>
-          <span id="cookiesAnalysisSummary" class="cookies-analysis-text">No cookies loaded yet.</span>
-        </div>
-
-        <textarea
-          id="cookiesTextarea"
-          class="cookies-textarea"
-          rows="7"
-          autofocus
-          spellcheck="false"
-          aria-label="Paste Netscape cookies.txt or Cookie-Editor JSON"
-          placeholder="# Netscape HTTP Cookie File&#10;.youtube.com&#9;TRUE&#9;/&#9;TRUE&#9;1799999999&#9;SID&#9;...&#10;&#10;Or paste JSON array exported from Cookie-Editor."
-        ></textarea>
-
-        <div class="modal-actions-row">
-          <button type="button" id="clearCookiesBtn" class="btn-secondary">Clear Cookies</button>
-          <button type="button" id="saveCookiesBtn" class="btn-primary">Verify &amp; Save Cookies</button>
-        </div>
-      </div>
-    </div>
-  </dialog>
-
-  <!-- Native History Sheet Dialog -->
   <dialog id="historyDrawer" class="history-dialog" closedby="any" aria-labelledby="historyDrawerTitle">
     <div class="history-header">
       <h1 id="historyDrawerTitle" class="dialog-heading">Recent Downloads</h1>
       <div class="history-actions-top">
-        <button type="button" id="clearHistoryBtn" class="btn-text-action">Clear All</button>
+        <button type="button" id="clearHistoryBtn" class="btn-text-action">Clear</button>
         <form method="dialog">
-          <button type="submit" value="close" id="closeHistoryBtn" class="btn-icon-close" aria-label="Close history">✕</button>
+          <button type="submit" value="close" id="closeHistoryBtn" class="btn-icon-close" aria-label="Close history">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <line x1="18" y1="6" x2="6" y2="18"></line>
+              <line x1="6" y1="6" x2="18" y2="18"></line>
+            </svg>
+          </button>
         </form>
       </div>
     </div>
     <div id="historyList" class="history-list">
-      <div class="history-empty">No downloads yet. Download your first video!</div>
+      <div class="history-empty">No downloads yet.</div>
     </div>
   </dialog>
 
@@ -401,8 +275,9 @@
 
   <footer class="app-footer">
     <div class="container footer-content">
-      <p><strong>AyushTube Studio</strong> • Developed by <a href="https://github.com/jaatayushh" target="_blank" rel="noopener noreferrer">Ayush (@jaatayushh)</a></p>
-      <p class="footer-note">Ad-free forever • Open Source (GPL-3.0) • <a href="https://github.com/jaatayushh/ayushtube/releases/latest" target="_blank" rel="noopener noreferrer">Android APK</a></p>
+      <span>AyushTube</span>
+      <span class="footer-sep" aria-hidden="true">/</span>
+      <span>By Ayush (@jaatayushh)</span>
     </div>
   </footer>
 

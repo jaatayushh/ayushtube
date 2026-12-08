@@ -7,6 +7,12 @@ __pycache__/
 env/
 venv/
 
+# Cookies & Secrets (never commit personal cookies)
+cookies.txt
+cookies.json
+*_cookies.txt
+*_cookies.json
+
 # App Downloads & Cache
 downloads/
 *.zip
@@ -14,6 +20,7 @@ downloads/
 *.mp3
 *.m4a
 *.wav
+*.flac
 
 # Vercel
 .vercel/

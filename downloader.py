@@ -166,26 +166,86 @@ def check_capabilities() -> Dict[str, Any]:
     }
 
 
-def _read_env_cookies_text() -> str:
-    raw = (os.environ.get("AYUSHTUBE_COOKIES") or os.environ.get("YT_COOKIES") or "").strip()
-    if raw:
-        if not raw.startswith("# Netscape") and not raw.startswith("[") and "\t" not in raw:
-            try:
-                decoded = base64.b64decode(raw).decode("utf-8", errors="ignore").strip()
-                if "\t" in decoded or decoded.startswith("[") or "# Netscape" in decoded:
-                    return decoded
-            except Exception:
-                pass
-        return raw
-
-    env_path = (os.environ.get("AYUSHTUBE_COOKIES_FILE") or "").strip()
-    if env_path and os.path.exists(env_path):
+def _decode_cookie_blob(raw: str) -> str:
+    val = (raw or "").strip()
+    if not val:
+        return ""
+    if not val.startswith("# Netscape") and not val.startswith("[") and not val.startswith("{") and "\t" not in val:
         try:
-            with open(env_path, "r", encoding="utf-8", errors="ignore") as f:
-                return f.read().strip()
+            decoded = base64.b64decode(val).decode("utf-8", errors="ignore").strip()
+            if "\t" in decoded or decoded.startswith("[") or decoded.startswith("{") or "# Netscape" in decoded:
+                return decoded
         except Exception:
             pass
-    return ""
+    return val
+
+
+def _read_env_cookies_text() -> str:
+    """
+    Automatically pre-loads cookies from environment variables or server secret files
+    (Render /etc/secrets/*, AYUSHTUBE_COOKIES*, local gitignored cookies.txt/.json).
+    Multiple sources are normalized and combined silently.
+    """
+    chunks: List[str] = []
+
+    for env_key in (
+        "AYUSHTUBE_COOKIES",
+        "YT_COOKIES",
+        "YOUTUBE_COOKIES",
+        "IG_COOKIES",
+        "INSTAGRAM_COOKIES",
+        "COOKIES_TXT",
+    ):
+        decoded = _decode_cookie_blob(os.environ.get(env_key, ""))
+        if decoded:
+            chunks.append(decoded)
+
+    app_dir = os.path.dirname(os.path.abspath(__file__))
+    candidate_paths = [
+        (os.environ.get("AYUSHTUBE_COOKIES_FILE") or "").strip(),
+        (os.environ.get("COOKIES_FILE") or "").strip(),
+        "/etc/secrets/cookies.txt",
+        "/etc/secrets/cookies.json",
+        "/etc/secrets/youtube_cookies.txt",
+        "/etc/secrets/instagram_cookies.txt",
+        os.path.join(app_dir, "cookies.txt"),
+        os.path.join(app_dir, "cookies.json"),
+        os.path.join(app_dir, "youtube_cookies.txt"),
+        os.path.join(app_dir, "instagram_cookies.txt"),
+    ]
+
+    seen_paths = set()
+    for p in candidate_paths:
+        if not p or p in seen_paths or not os.path.isfile(p):
+            continue
+        seen_paths.add(p)
+        try:
+            with open(p, "r", encoding="utf-8", errors="ignore") as f:
+                data = _decode_cookie_blob(f.read())
+                if data:
+                    chunks.append(data)
+        except Exception:
+            pass
+
+    if not chunks:
+        return ""
+    if len(chunks) == 1:
+        return chunks[0]
+
+    # Combine Netscape / JSON sources into one clean Netscape block
+    merged_lines: List[str] = []
+    seen_lines = set()
+    for chunk in chunks:
+        norm, stats = normalize_cookies_content(chunk)
+        if not stats.get("valid"):
+            continue
+        for line in norm.splitlines():
+            if not line or line.startswith("# "):
+                continue
+            if line not in seen_lines:
+                seen_lines.add(line)
+                merged_lines.append(line)
+    return "\n".join(merged_lines)
 
 
 def normalize_cookies_content(raw_text: str) -> Tuple[str, Dict[str, Any]]:
@@ -331,6 +391,8 @@ def _build_base_ydl_opts(url: str, cookie_file: Optional[str] = None, quiet: boo
 
     if cookie_file:
         opts["cookiefile"] = cookie_file
+    elif os.environ.get("AYUSHTUBE_COOKIES_FROM_BROWSER"):
+        opts["cookiesfrombrowser"] = (os.environ["AYUSHTUBE_COOKIES_FROM_BROWSER"].strip(),)
 
     # Enable JS runtime (node/deno) for yt-dlp EJS YouTube challenges when installed
     if shutil.which("node"):
@@ -368,6 +430,99 @@ def _youtube_strategy_variants(cookie_file: Optional[str]) -> List[Dict[str, Any
     ]
 
 
+def _is_no_video_formats_error(exc: Exception) -> bool:
+    msg = str(exc).lower()
+    return (
+        "there is no video in this post" in msg
+        or "no video formats found" in msg
+        or "no formats found" in msg
+    )
+
+
+def _pick_original_image_url(info: Dict[str, Any]) -> str:
+    thumbs = [t for t in (info.get("thumbnails") or []) if isinstance(t, dict) and t.get("url")]
+    if thumbs:
+        # Prefer thumbnails without Instagram resize parameters (`stp=`) or with largest dimensions
+        unresized = [t for t in thumbs if "stp=" not in str(t.get("url", ""))]
+        if unresized:
+            return unresized[0]["url"]
+        sized = sorted(
+            thumbs,
+            key=lambda t: (t.get("width") or 0) * (t.get("height") or 0),
+            reverse=True,
+        )
+        if (sized[0].get("width") or 0) > 0:
+            return sized[0]["url"]
+        return thumbs[0]["url"]
+    return info.get("url") or info.get("thumbnail") or ""
+
+
+def _download_binary_image(image_url: str, dest_base_no_ext: str, headers: Optional[Dict[str, Any]] = None) -> str:
+    import urllib.request
+
+    req_headers = {
+        "User-Agent": (
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+            "(KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36"
+        ),
+        "Accept": "image/avif,image/webp,image/apng,image/*,*/*;q=0.8",
+    }
+    if isinstance(headers, dict):
+        for k, v in headers.items():
+            if isinstance(k, str) and isinstance(v, str):
+                req_headers[k] = v
+
+    raw_bytes = b""
+    content_type = ""
+
+    try:
+        from curl_cffi import requests as cf_requests
+        resp = cf_requests.get(image_url, headers=req_headers, impersonate="chrome", timeout=25)
+        resp.raise_for_status()
+        raw_bytes = resp.content
+        content_type = (resp.headers.get("content-type") or "").lower()
+    except Exception:
+        req = urllib.request.Request(image_url, headers=req_headers)
+        with urllib.request.urlopen(req, timeout=25) as r:
+            raw_bytes = r.read()
+            content_type = (r.headers.get("Content-Type") or "").lower()
+
+    if not raw_bytes:
+        raise RuntimeError("Downloaded image payload was empty.")
+
+    ext = "jpg"
+    if "png" in content_type or ".png" in image_url.lower():
+        ext = "png"
+    elif "webp" in content_type or ".webp" in image_url.lower():
+        ext = "webp"
+
+    raw_path = f"{dest_base_no_ext}.{ext}"
+    with open(raw_path, "wb") as f:
+        f.write(raw_bytes)
+
+    # Convert WebP Instagram images to universal JPG via FFmpeg when available
+    if ext == "webp" and FFMPEG_PATH:
+        jpg_path = f"{dest_base_no_ext}.jpg"
+        try:
+            import subprocess
+            proc = subprocess.run(
+                [FFMPEG_PATH, "-y", "-i", raw_path, "-q:v", "2", jpg_path],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=20,
+            )
+            if proc.returncode == 0 and os.path.exists(jpg_path) and os.path.getsize(jpg_path) > 0:
+                try:
+                    os.remove(raw_path)
+                except Exception:
+                    pass
+                return jpg_path
+        except Exception:
+            pass
+
+    return raw_path
+
+
 def _extract_with_fallbacks(url: str, base_opts: Dict[str, Any], download: bool = False, cookie_file: Optional[str] = None) -> Dict[str, Any]:
     import yt_dlp
 
@@ -396,6 +551,19 @@ def _extract_with_fallbacks(url: str, base_opts: Dict[str, Any], download: bool 
                             return info
                 except Exception as exc2:
                     last_error = exc2
+
+            # Fallback for photo-only posts (e.g. Instagram photo posts: "There is no video in this post")
+            if not download and _is_no_video_formats_error(last_error or exc):
+                photo_opts = dict(opts)
+                photo_opts["ignore_no_formats_error"] = True
+                try:
+                    with yt_dlp.YoutubeDL(photo_opts) as ydl:
+                        info = ydl.extract_info(url, download=False)
+                        if info and (info.get("thumbnails") or info.get("thumbnail") or info.get("entries")):
+                            info["_ayushtube_photo_fallback"] = True
+                            return info
+                except Exception:
+                    pass
 
     raise last_error or ValueError("Unable to extract media from the provided URL.")
 
@@ -603,54 +771,6 @@ def extract_video_info(url: str, cookies_text: str = "") -> Dict[str, Any]:
             if not rec_set:
                 available_video_options[0]["recommended"] = True
 
-        available_audio_options = [
-            {
-                "type": "audio",
-                "quality_id": "audio_mp3_320",
-                "format": "mp3",
-                "quality": "320 kbps",
-                "label": "MP3 High Fidelity (320 kbps)",
-                "description": "Studio quality MP3 with embedded metadata & cover art",
-                "recommended": True,
-            },
-            {
-                "type": "audio",
-                "quality_id": "audio_mp3_192",
-                "format": "mp3",
-                "quality": "192 kbps",
-                "label": "MP3 Standard (192 kbps)",
-                "description": "Balanced file size and crisp stereo audio",
-                "recommended": False,
-            },
-            {
-                "type": "audio",
-                "quality_id": "audio_m4a",
-                "format": "m4a",
-                "quality": "AAC Original",
-                "label": "M4A Original Audio",
-                "description": "Native AAC stream without lossy re-encoding",
-                "recommended": False,
-            },
-            {
-                "type": "audio",
-                "quality_id": "audio_flac",
-                "format": "flac",
-                "quality": "Lossless FLAC",
-                "label": "FLAC Lossless Audio",
-                "description": "Uncompromised lossless archive container",
-                "recommended": False,
-            },
-            {
-                "type": "audio",
-                "quality_id": "audio_wav",
-                "format": "wav",
-                "quality": "Uncompressed WAV",
-                "label": "WAV Lossless Audio",
-                "description": "PCM uncompressed studio audio",
-                "recommended": False,
-            },
-        ]
-
         thumbnails = info.get("thumbnails") or []
         best_thumb = info.get("thumbnail") or ""
         if thumbnails:
@@ -663,11 +783,84 @@ def extract_video_info(url: str, cookies_text: str = "") -> Dict[str, Any]:
                 or best_thumb
             )
 
+        is_photo_post = bool(
+            info.get("_ayushtube_photo_fallback")
+            or (not available_video_options and not has_any_video and best_thumb)
+        )
+
+        if is_photo_post:
+            orig_img = _pick_original_image_url(info) or best_thumb
+            if orig_img:
+                best_thumb = orig_img
+            available_video_options = [
+                {
+                    "type": "image",
+                    "quality_id": "image_original",
+                    "resolution": "PHOTO",
+                    "label": "Original Photo",
+                    "height": 1080,
+                    "fps": 0,
+                    "format": "jpg",
+                    "size_estimate": "Original",
+                    "recommended": True,
+                }
+            ]
+            available_audio_options = []
+        else:
+            available_audio_options = [
+                {
+                    "type": "audio",
+                    "quality_id": "audio_mp3_320",
+                    "format": "mp3",
+                    "quality": "320 kbps",
+                    "label": "MP3 High Fidelity (320 kbps)",
+                    "description": "Studio quality MP3 with embedded metadata & cover art",
+                    "recommended": True,
+                },
+                {
+                    "type": "audio",
+                    "quality_id": "audio_mp3_192",
+                    "format": "mp3",
+                    "quality": "192 kbps",
+                    "label": "MP3 Standard (192 kbps)",
+                    "description": "Balanced file size and crisp stereo audio",
+                    "recommended": False,
+                },
+                {
+                    "type": "audio",
+                    "quality_id": "audio_m4a",
+                    "format": "m4a",
+                    "quality": "AAC Original",
+                    "label": "M4A Original Audio",
+                    "description": "Native AAC stream without lossy re-encoding",
+                    "recommended": False,
+                },
+                {
+                    "type": "audio",
+                    "quality_id": "audio_flac",
+                    "format": "flac",
+                    "quality": "Lossless FLAC",
+                    "label": "FLAC Lossless Audio",
+                    "description": "Uncompromised lossless archive container",
+                    "recommended": False,
+                },
+                {
+                    "type": "audio",
+                    "quality_id": "audio_wav",
+                    "format": "wav",
+                    "quality": "Uncompressed WAV",
+                    "label": "WAV Lossless Audio",
+                    "description": "PCM uncompressed studio audio",
+                    "recommended": False,
+                },
+            ]
+
         duration = info.get("duration") or 0
         raw_desc = (info.get("description") or "").strip()
 
         return {
             "is_playlist": False,
+            "is_photo": is_photo_post,
             "platform": detect_platform(info.get("webpage_url") or url),
             "id": info.get("id"),
             "title": info.get("title") or info.get("fulltitle") or "AyushTube Media",
@@ -803,13 +996,40 @@ def start_download_thread(
     try:
         task.status = "downloading"
         task.title = title
-        _extract_with_fallbacks(url, ydl_opts, download=True, cookie_file=cookie_file)
+
+        def _download_photo_direct() -> str:
+            photo_opts = _build_base_ydl_opts(url, cookie_file=cookie_file)
+            photo_opts.update({"skip_download": True, "ignore_no_formats_error": True, "noplaylist": True})
+            info = _extract_with_fallbacks(url, photo_opts, download=False, cookie_file=cookie_file)
+            if info.get("_type") == "playlist" and info.get("entries"):
+                first = next((e for e in info["entries"] if isinstance(e, dict)), None)
+                if first:
+                    info = first
+            img_url = _pick_original_image_url(info)
+            if not img_url:
+                raise RuntimeError("Could not locate downloadable image URL for this post.")
+            clean_name = re.sub(r'[\\/*?:"<>|]', "", title or info.get("title") or "photo")[:90].strip() or "photo"
+            return _download_binary_image(
+                img_url,
+                os.path.join(DOWNLOADS_DIR, f"{task_id}_{clean_name}"),
+                headers=info.get("http_headers"),
+            )
 
         matched_file = None
-        for f in sorted(os.listdir(DOWNLOADS_DIR)):
-            if f.startswith(task_id + "_") and not f.endswith(".part") and not f.endswith(".ytdl"):
-                matched_file = os.path.join(DOWNLOADS_DIR, f)
-                break
+        if format_type == "image" or quality_id == "image_original":
+            matched_file = _download_photo_direct()
+        else:
+            try:
+                _extract_with_fallbacks(url, ydl_opts, download=True, cookie_file=cookie_file)
+                for f in sorted(os.listdir(DOWNLOADS_DIR)):
+                    if f.startswith(task_id + "_") and not f.endswith(".part") and not f.endswith(".ytdl"):
+                        matched_file = os.path.join(DOWNLOADS_DIR, f)
+                        break
+            except Exception as dl_err:
+                if _is_no_video_formats_error(dl_err):
+                    matched_file = _download_photo_direct()
+                else:
+                    raise
 
         if matched_file and os.path.exists(matched_file):
             task.filepath = matched_file
@@ -892,6 +1112,22 @@ def start_playlist_download_thread(
             try:
                 _extract_with_fallbacks(item_url, ydl_opts, download=True, cookie_file=cookie_file)
             except Exception as item_err:
+                if _is_no_video_formats_error(item_err):
+                    try:
+                        p_opts = _build_base_ydl_opts(item_url, cookie_file=cookie_file)
+                        p_opts.update({"skip_download": True, "ignore_no_formats_error": True, "noplaylist": True})
+                        p_info = _extract_with_fallbacks(item_url, p_opts, download=False, cookie_file=cookie_file)
+                        img_url = _pick_original_image_url(p_info)
+                        if img_url:
+                            safe_item = re.sub(r'[\\/*?:"<>|]', "", item.get("title") or f"item_{idx + 1}")[:70].strip() or f"item_{idx + 1}"
+                            _download_binary_image(
+                                img_url,
+                                os.path.join(playlist_temp_dir, f"{idx + 1:02d}_{safe_item}"),
+                                headers=p_info.get("http_headers"),
+                            )
+                            continue
+                    except Exception:
+                        pass
                 print(f"Skipping failed item {item_url}: {item_err}")
                 continue
 
@@ -901,7 +1137,7 @@ def start_playlist_download_thread(
                     downloaded_files.append(os.path.join(root, f))
 
         if not downloaded_files:
-            raise RuntimeError("No files could be downloaded. Add valid cookies if the source requires login.")
+            raise RuntimeError("No files could be downloaded from this collection.")
 
         task.status = "compressing"
         task.speed = "Packaging ZIP..."
