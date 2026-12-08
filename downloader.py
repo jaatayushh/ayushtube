@@ -418,14 +418,14 @@ def _build_base_ydl_opts(url: str, cookie_file: Optional[str] = None, quiet: boo
 def _youtube_strategy_variants(cookie_file: Optional[str]) -> List[Dict[str, Any]]:
     """
     Produces ordered yt-dlp extractor_args fallback strategies for YouTube.
-    With cookies: tv/web_safari/web work cleanly with authenticated sessions.
+    With cookies: default client works best first, with web_safari/web/mweb/tv fallbacks.
     Without cookies: tv_simply, android_vr, web_embedded, and visionos avoid default web PO-token blocks.
     """
     if cookie_file:
         return [
-            {"extractor_args": {"youtube": {"player_client": ["tv", "web_safari", "web"]}}},
             {},
-            {"extractor_args": {"youtube": {"player_client": ["mweb", "tv_downgraded"]}}},
+            {"extractor_args": {"youtube": {"player_client": ["web_safari", "web", "mweb"]}}},
+            {"extractor_args": {"youtube": {"player_client": ["tv", "tv_downgraded"]}}},
         ]
     return [
         {"extractor_args": {"youtube": {"player_client": ["tv_simply", "android_vr"]}}},
